@@ -61,6 +61,20 @@ QA_RCPARAMS = {
 
 
 ##############################################################
+# Skipped checks
+##############################################################
+
+class QACheckSkipped(Exception):
+    """
+    Raised by a QA plot function when the check does not apply to
+    the input (e.g. no single beam in the header), as opposed to an
+    error. The QA handler records the check as 'skipped' with the
+    exception message as the reason, instead of 'failed'.
+    """
+    pass
+
+
+##############################################################
 # Output file names
 ##############################################################
 
