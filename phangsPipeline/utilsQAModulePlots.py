@@ -26,6 +26,7 @@ Example:
         stage='postprocess')
 """
 
+import contextlib
 import logging
 import os
 import warnings
@@ -41,6 +42,44 @@ logger = logging.getLogger(__name__)
 # Stages handled by the plots in this module
 
 QA_MODULE_STAGES = ['imaging', 'postprocess']
+
+
+##############################################################
+# Reading cubes
+##############################################################
+
+@contextlib.contextmanager
+def open_qa_cube(infile=None):
+    """
+    Open a 3D FITS cube for the QA plots, memory mapped, and yield
+    (header, data) from the primary HDU. Read single channels with
+    data[ichan] inside the with block.
+
+    As in the original package, the data are read from the primary
+    HDU and the number of channels is NAXIS3. The pipeline writes 3D
+    cubes (exportfits with dropstokes and dropdeg), and the original
+    code indexes data[ichan], which only works for a 3D cube, so
+    anything else raises a ValueError.
+
+    Example:
+        with open_qa_cube(infile) as (header, data):
+            plane = np.array(data[0])
+    """
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        with fits.open(infile, memmap=True) as hdulist:
+
+            header = hdulist[0].header
+            data = hdulist[0].data
+
+            if data is None or data.ndim != 3:
+                raise ValueError("Expected a 3D cube in the primary HDU of " + infile)
+
+            if header.get('NAXIS3', 0) == 0:
+                raise ValueError("No channels in cube " + infile)
+
+            yield (header, data)
 
 
 ##############################################################
@@ -124,33 +163,19 @@ def compute_cube_statistics(infile=None):
 
     stat_names = ['mean', 'median', 'std', 'min', 'max']
 
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        with fits.open(infile, memmap=True) as hdulist:
+    with open_qa_cube(infile=infile) as (header, data):
 
-            header = hdulist[0].header
-            data = hdulist[0].data
+        nchan = header.get('NAXIS3', 0)
 
-            # The pipeline writes 3D cubes (exportfits with dropstokes
-            # and dropdeg). The original code indexes data[ichan] for
-            # ichan < NAXIS3, which only works for a 3D cube.
+        stats_dict = {}
+        for this_name in stat_names:
+            stats_dict[this_name] = []
 
-            if data is None or data.ndim != 3:
-                raise ValueError("Expected a 3D cube in the primary HDU of " + infile)
-
-            nchan = header.get('NAXIS3', 0)
-            if nchan == 0:
-                raise ValueError("No channels in cube " + infile)
-
-            stats_dict = {}
+        for ichan in range(nchan):
+            this_plane = np.array(data[ichan])
+            this_stats = compute_plane_statistics(this_plane)
             for this_name in stat_names:
-                stats_dict[this_name] = []
-
-            for ichan in range(nchan):
-                this_plane = np.array(data[ichan])
-                this_stats = compute_plane_statistics(this_plane)
-                for this_name in stat_names:
-                    stats_dict[this_name].append(this_stats[this_name])
+                stats_dict[this_name].append(this_stats[this_name])
 
     stats_dict['channels'] = np.arange(nchan)
     for this_name in stat_names:
@@ -325,6 +350,203 @@ def plot_cube_statistics(
         table = Table(columns)
         table.meta['stage'] = stage
         table.meta['infile'] = infile
+
+        utilsQA.save_qa_plot(
+            fig=fig, outfile_root=outfile_root, table=table,
+            dpi=dpi, overwrite=True)
+
+    return (png_file)
+
+
+def get_channel_map_indices(nchan=None, n_channels=16):
+    """
+    Channels shown in the channel maps.
+
+    Ported from plot_channel_maps in Daizhong Liu's
+    modules/{imaging,postprocess}/{imaging,postprocess}_plots.py.
+
+    Note kept from the original (QA port, issue #10; not changed):
+    the step is nchan // n_channels and only the first n_channels
+    indices are kept, so the last channels are never shown (e.g.
+    channels 211-235 of a 236-channel cube, issue #11).
+    """
+
+    chan_step = max(1, nchan // n_channels)
+    channel_indices = list(range(0, nchan, chan_step))[:n_channels]
+
+    return (channel_indices)
+
+
+def get_channel_map_velocity(header=None, ichan=None, stage=None):
+    """
+    Velocity (km/s) shown in the title of each channel map.
+
+    Ported from plot_channel_maps in Daizhong Liu's
+    modules/imaging/imaging_plots.py (stage = 'imaging') and
+    modules/postprocess/postprocess_plots.py (stage = 'postprocess'),
+    with the same arithmetic so that the numbers match exactly.
+
+    Notes kept from the original (QA port, issue #10; not changed,
+    fixed in issue #11):
+        - imaging: (CRVAL3 - (CRVAL3 + i * CDELT3)) / 1e3, i.e. the
+          offset from channel 0 with the sign flipped, not the
+          channel velocity.
+        - postprocess: (CRVAL3 + i * CDELT3) / 1e3, correct only for
+          a velocity axis in m/s with CRPIX3 = 1.
+        - Both ignore CRPIX3, CTYPE3 and CUNIT3.
+    """
+
+    crval3 = header.get('CRVAL3', 0.0)
+    cdelt3 = header.get('CDELT3', 0.0)
+
+    if stage == 'imaging':
+        freq = crval3 + ichan * cdelt3
+        vel = (crval3 - freq) / 1e3
+        return (vel)
+
+    vel = crval3 + ichan * cdelt3
+    vel_km_s = vel / 1e3
+
+    return (vel_km_s)
+
+
+def plot_channel_maps(
+        infile=None,
+        outfile_root=None,
+        stage=None,
+        n_channels=16,
+        dpi=utilsQA.QA_DPI,
+        overwrite=False,
+):
+    """
+    Plot up to n_channels channel maps of a cube on a 4-column grid,
+    with WCS axes and the channel velocity in each title.
+
+    Ported from plot_channel_maps in Daizhong Liu's
+    modules/imaging/imaging_plots.py (stage = 'imaging') and
+    modules/postprocess/postprocess_plots.py (stage = 'postprocess').
+    The two differ only in the velocity in the panel titles (see
+    get_channel_map_velocity). Only the plotted channels are read
+    (the original reads the whole cube); the values are the same.
+
+    Notes kept from the original (QA port, issue #10; not changed):
+        - The panel velocities are wrong for the imaging stage and
+          the last channels are never shown (issue #11).
+        - Each panel has its own 5-95 percentile colour stretch, so
+          brightness can't be compared between channels.
+        - No colour bar, no axis labels, no beam.
+
+    Args:
+        infile (str): Name of the FITS cube.
+        outfile_root (str): Full path of the output files, without
+            extension (e.g. {outdir}/channel_maps).
+        stage (str): 'imaging' or 'postprocess'.
+        n_channels (int, optional): Maximum number of channels to
+            plot. Defaults to 16, as in the original package.
+        dpi (int, optional): Resolution of the PNG. Defaults to
+            utilsQA.QA_DPI (200, as in the original package).
+        overwrite (bool, optional): If False and the outputs already
+            exist, do nothing. Defaults to False.
+
+    Returns:
+        str: Name of the PNG file, or None if nothing was made.
+
+    Output files:
+        {outfile_root}.png
+        {outfile_root}.ecsv, an astropy Table with one row per panel
+        and columns channel, velocity_kms (the value in the title),
+        vmin and vmax (the colour stretch). The stage, input file and
+        n_channels are stored in the table metadata.
+    """
+
+    if stage not in QA_MODULE_STAGES:
+        logger.error("stage %s not recognised" % stage)
+        return (None)
+
+    png_file, table_file = utilsQA.get_qa_plot_filenames(outfile_root=outfile_root)
+    if png_file is None:
+        return (None)
+
+    if os.path.isfile(png_file) and os.path.isfile(table_file) and not overwrite:
+        logger.info("Found existing channel map: " + png_file)
+        return (png_file)
+
+    if infile is None or not os.path.isfile(infile):
+        logger.error("Input file not found: " + str(infile))
+        return (None)
+
+    # Read only the channels that are plotted
+
+    with open_qa_cube(infile=infile) as (header, data):
+
+        header = header.copy()
+        nchan = header.get('NAXIS3', 0)
+
+        channel_indices = get_channel_map_indices(nchan=nchan, n_channels=n_channels)
+
+        planes = []
+        for ichan in channel_indices:
+            planes.append(np.array(data[ichan]))
+
+    import matplotlib
+    import matplotlib.pyplot as plt
+    from astropy.wcs import WCS
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        wcs = WCS(header, naxis=2)
+
+    n_cols = 4
+    n_rows = (len(channel_indices) + n_cols - 1) // n_cols
+
+    velocities = []
+    vmins = []
+    vmaxs = []
+
+    # Use the matplotlib settings of the original package for this
+    # plot only
+
+    with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
+
+        fig = plt.figure(figsize=(3.5 * n_cols, 3.5 * n_rows))
+
+        for i, ichan in enumerate(channel_indices):
+            ax = fig.add_subplot(n_rows, n_cols, i + 1, projection=wcs)
+
+            channel_data = planes[i]
+
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                vmin = np.nanpercentile(channel_data, 5)
+                vmax = np.nanpercentile(channel_data, 95)
+
+            ax.imshow(channel_data, origin='lower', cmap='viridis',
+                      vmin=vmin, vmax=vmax)
+
+            ax.coords[0].set_major_formatter('hh:mm:ss.s')
+            ax.coords[1].set_major_formatter('dd:mm:ss')
+
+            vel = get_channel_map_velocity(header=header, ichan=ichan, stage=stage)
+
+            ax.set_title('Ch %d (%.1f km/s)' % (ichan, vel), fontsize=8)
+            ax.set_xlabel('')
+            ax.set_ylabel('')
+
+            velocities.append(vel)
+            vmins.append(float(vmin))
+            vmaxs.append(float(vmax))
+
+        fig.tight_layout()
+
+        table = Table({
+            'channel': np.array(channel_indices, dtype=int),
+            'velocity_kms': np.array(velocities, dtype=float),
+            'vmin': np.array(vmins, dtype=float),
+            'vmax': np.array(vmaxs, dtype=float),
+        })
+        table.meta['stage'] = stage
+        table.meta['infile'] = infile
+        table.meta['n_channels'] = n_channels
 
         utilsQA.save_qa_plot(
             fig=fig, outfile_root=outfile_root, table=table,

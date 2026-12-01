@@ -161,7 +161,14 @@ def _write_test_cube(filename):
     data = np.arange(3 * 4 * 5, dtype=np.float32).reshape(3, 4, 5)
     data[0, 0, 0] = np.nan
     data[2] = np.nan
-    fits.PrimaryHDU(data).writeto(filename, overwrite=True)
+    hdu = fits.PrimaryHDU(data)
+    # RA/Dec/velocity WCS like the pipeline cubes (needed by the channel maps)
+    for key, value in [("CTYPE1", "RA---SIN"), ("CRVAL1", 180.0), ("CDELT1", -1e-4), ("CRPIX1", 3.0),
+                       ("CTYPE2", "DEC--SIN"), ("CRVAL2", -30.0), ("CDELT2", 1e-4), ("CRPIX2", 2.0),
+                       ("CTYPE3", "VRAD"), ("CRVAL3", 1.0e6), ("CDELT3", -2500.0), ("CRPIX3", 1.0),
+                       ("CUNIT3", "m/s")]:
+        hdu.header[key] = value
+    hdu.writeto(filename, overwrite=True)
 
     return data
 
@@ -177,7 +184,8 @@ def test_loop_qa_found_input(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_imaging=True)
 
-    assert [(r["check"], r["status"]) for r in results] == [("cube_statistics", "done")]
+    assert [(r["check"], r["status"]) for r in results] == [
+        ("cube_statistics", "done"), ("channel_maps", "done")]
 
     outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
                           "imaging", "testgal_C1_co21")
@@ -196,7 +204,8 @@ def test_loop_qa_unreadable_input(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_postprocess=True)
 
-    assert [(r["check"], r["status"]) for r in results] == [("cube_statistics", "failed")]
+    assert [(r["check"], r["status"]) for r in results] == [
+        ("cube_statistics", "failed"), ("channel_maps", "failed")]
 
 
 def test_plot_cube_statistics_postprocess(tmp_path):
@@ -241,6 +250,59 @@ def test_plot_cube_statistics_rejects_4d(tmp_path):
 
     with pytest.raises(ValueError):
         utilsQAModulePlots.compute_cube_statistics(infile=infile)
+
+
+def test_get_channel_map_indices():
+    """Channel selection reproduces the original, including the missing last channels (#11)."""
+
+    from phangsPipeline import utilsQAModulePlots
+
+    # 236 channels: step 14, last panel is channel 210
+    indices = utilsQAModulePlots.get_channel_map_indices(nchan=236, n_channels=16)
+    assert indices == list(range(0, 211, 14))
+    # 31 channels: step 1, only channels 0-15
+    assert utilsQAModulePlots.get_channel_map_indices(nchan=31) == list(range(16))
+    # Fewer channels than panels: all of them
+    assert utilsQAModulePlots.get_channel_map_indices(nchan=3) == [0, 1, 2]
+
+
+def test_get_channel_map_velocity():
+    """Panel velocities reproduce the original arithmetic for each stage (#11)."""
+
+    from astropy.io import fits
+    from phangsPipeline import utilsQAModulePlots
+
+    header = fits.Header({"CRVAL3": 1569155.544935, "CDELT3": -2540.612880026})
+
+    vel = utilsQAModulePlots.get_channel_map_velocity(header=header, ichan=14, stage="imaging")
+    assert vel == (1569155.544935 - (1569155.544935 + 14 * -2540.612880026)) / 1e3
+    vel = utilsQAModulePlots.get_channel_map_velocity(header=header, ichan=14, stage="postprocess")
+    assert vel == (1569155.544935 + 14 * -2540.612880026) / 1e3
+
+
+def test_plot_channel_maps(tmp_path):
+    """One table row per panel; an all-NaN channel still gives a plot."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAModulePlots
+
+    infile = str(tmp_path / "cube.fits")
+    data = _write_test_cube(infile)
+    outfile_root = str(tmp_path / "qa" / "channel_maps")
+
+    png_file = utilsQAModulePlots.plot_channel_maps(
+        infile=infile, outfile_root=outfile_root, stage="postprocess")
+
+    assert png_file == outfile_root + ".png"
+    assert os.path.isfile(png_file)
+    table = Table.read(outfile_root + ".ecsv")
+    assert sorted(table.colnames) == ["channel", "velocity_kms", "vmax", "vmin"]
+    np.testing.assert_array_equal(table["channel"], [0, 1, 2])
+    assert table["vmin"][1] == float(np.nanpercentile(data[1], 5))
+    assert table["vmax"][1] == float(np.nanpercentile(data[1], 95))
+    assert np.isnan(table["vmin"][2])
+    assert table.meta["stage"] == "postprocess"
+    assert table.meta["n_channels"] == 16
 
 
 def test_loop_qa_without_qa_root(key_handler_no_qa):
