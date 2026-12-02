@@ -1,4 +1,5 @@
 import importlib.util
+import logging
 import os
 
 import numpy as np
@@ -299,9 +300,11 @@ def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
     ]
 
     qa_dir = key_handler.get_qa_dir_for_target(target=_TARGET)
-    for stem in ["testgal_C1_co21", "testgal_C1_co21_0p5as", "testgal_C1_co21_150pc"]:
+    for stem, res_tag in [("testgal_C1_co21", None), ("testgal_C1_co21_0p5as", "0p5as"),
+                          ("testgal_C1_co21_150pc", "150pc")]:
         table = Table.read(os.path.join(qa_dir, "derived", stem, "beam_info.ecsv"))
         assert table.meta["stage"] == "derived"
+        assert table.meta["res_tag"] == res_tag
         assert "beam_area_pix" not in table.colnames
 
 
@@ -360,6 +363,39 @@ def test_plot_beam_info_postprocess_and_no_beam(tmp_path):
     assert not os.path.exists(tmp_path / "qa2" / "beam_info.png")
 
 
+def test_compute_beam_area_pix_without_cdelt():
+    """Without CDELT the area is inf, as in the original (kept, #7)."""
+
+    from phangsPipeline import utilsQAModulePlots
+
+    with np.errstate(divide="ignore"):
+        area = utilsQAModulePlots.compute_beam_area_pix(
+            bmaj_arcsec=0.32, bmin_arcsec=0.32, cdelt1_deg=0.0, cdelt2_deg=0.0)
+    assert np.isinf(area)
+
+
+def test_plot_beam_info_closes_figure_on_error(tmp_path, monkeypatch):
+    """If saving fails, the error is raised and the figure is closed."""
+
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from phangsPipeline import utilsQA, utilsQAModulePlots
+
+    def _failing_save(**kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(utilsQA, "save_qa_plot", _failing_save)
+
+    infile = str(tmp_path / "cube.fits")
+    _write_test_cube(infile, beam=(0.32 / 3600.0, 0.32 / 3600.0, 0.0))
+
+    plt.close("all")
+    with pytest.raises(OSError):
+        utilsQAModulePlots.plot_beam_info(
+            infile=infile, outfile_root=str(tmp_path / "qa" / "beam_info"), stage="postprocess")
+    assert plt.get_fignums() == []
+
+
 def test_loop_qa_without_qa_root(key_handler_no_qa):
     """Without qa_root, loop_qa reports an error and returns, rather than raising."""
 
@@ -385,8 +421,9 @@ def test_run_qa_check_failure_does_not_raise(key_handler):
     assert [r["status"] for r in results] == ["failed", "done"]
 
 
-def test_run_qa_check_skipped(key_handler):
-    """A check raising QACheckSkipped is recorded as skipped with its message."""
+def test_run_qa_check_skipped(key_handler, caplog):
+    """A check raising QACheckSkipped is recorded as skipped with its message,
+    and the log names the cube and resolution."""
 
     from phangsPipeline import utilsQA
 
@@ -394,9 +431,11 @@ def test_run_qa_check_skipped(key_handler):
         raise utilsQA.QACheckSkipped("does not apply")
 
     qa_handler = _qa_handler(key_handler)
-    assert qa_handler._run_qa_check(stage="imaging", target=_TARGET, config=_CONFIG,
-                                    product=_PRODUCT, check="skipped",
-                                    function=_skipped_check) is None
+    with caplog.at_level(logging.WARNING):
+        assert qa_handler._run_qa_check(stage="derived", target=_TARGET, config=_CONFIG,
+                                        product=_PRODUCT, res_tag="1as", check="skipped",
+                                        function=_skipped_check) is None
+    assert "derived %s %s %s 1as" % (_TARGET, _CONFIG, _PRODUCT) in caplog.text
 
     results = qa_handler.get_qa_results()
     assert [(r["status"], r["reason"]) for r in results] == [("skipped", "does not apply")]

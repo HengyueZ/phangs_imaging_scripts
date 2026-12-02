@@ -398,10 +398,17 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         }
         self._qa_results.append(result)
 
+        # Name the stage, target, config, product and resolution, so
+        # that the messages for different cubes can be told apart
+
+        where = str(stage) + ' ' + str(target) + ' ' + str(config) + ' ' + str(product)
+        if res_tag is not None:
+            where += ' ' + str(res_tag)
+
         if status == 'done':
-            logger.info("QA " + str(check) + ": done " + str(outfile))
+            logger.info("QA " + str(check) + " (" + where + "): done " + str(outfile))
         else:
-            logger.warning("QA " + str(check) + ": " + str(status) + ": " + str(reason))
+            logger.warning("QA " + str(check) + " (" + where + "): " + str(status) + ": " + str(reason))
 
         return (None)
 
@@ -724,6 +731,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'beam_info',
                 'stage': stage,
+                'res_tag': res_tag,
                 'overwrite': overwrite,
             })
 

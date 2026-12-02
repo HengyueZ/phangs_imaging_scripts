@@ -230,6 +230,20 @@ def compute_beam_area_pix(
     Ported from plot_beam_info in Daizhong Liu's
     modules/imaging/imaging_plots.py, with the same arithmetic so
     that the numbers match exactly.
+
+    Note kept from the original (QA port, issue #6; not changed,
+    issue #7): if the header has no CDELT1/CDELT2 (e.g. only a CD
+    matrix), get_beam_info returns 0 for them, as the original does,
+    and the area is inf.
+
+    Args:
+        bmaj_arcsec (float): Beam major axis (FWHM) in arcsec.
+        bmin_arcsec (float): Beam minor axis (FWHM) in arcsec.
+        cdelt1_deg (float): Pixel size along axis 1 in degrees.
+        cdelt2_deg (float): Pixel size along axis 2 in degrees.
+
+    Returns:
+        float: Beam area in pixels.
     """
 
     beam_area = np.pi * bmaj_arcsec * bmin_arcsec / (4 * np.log(2))
@@ -416,6 +430,7 @@ def plot_beam_info(
         infile=None,
         outfile_root=None,
         stage=None,
+        res_tag=None,
         dpi=utilsQA.QA_DPI,
         overwrite=False,
 ):
@@ -451,6 +466,9 @@ def plot_beam_info(
         outfile_root (str): Full path of the output files, without
             extension (e.g. {outdir}/beam_info).
         stage (str): 'imaging', 'postprocess' or 'derived'.
+        res_tag (str, optional): For the derived stage, the
+            resolution tag of the cube (e.g. '1as', '90pc'), or None
+            for the native resolution. Stored in the table metadata.
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
         overwrite (bool, optional): If False and the outputs already
@@ -467,8 +485,9 @@ def plot_beam_info(
         {outfile_root}.png
         {outfile_root}.ecsv, an astropy Table with one row and columns
         bmaj_arcsec, bmin_arcsec, bpa_deg, and for the imaging stage
-        also beam_area_pix. The stage and input file are stored in the
-        table metadata.
+        also beam_area_pix. The stage and input file, and for the
+        derived stage the resolution tag (res_tag, None for native),
+        are stored in the table metadata.
     """
 
     if stage not in BEAM_INFO_STAGES:
@@ -507,60 +526,69 @@ def plot_beam_info(
 
         fig, ax = plt.subplots(figsize=(6, 6))
 
-        beam = Ellipse((0.5, 0.5), width=bmin, height=bmaj, angle=-bpa,
-                       facecolor='gray', edgecolor='black', linewidth=2,
-                       alpha=0.5)
+        # Close the figure also if something fails before it is saved
+        # (save_qa_plot closes it after a successful save), so that a
+        # failing cube does not keep it in memory
 
-        ax.add_patch(beam)
+        try:
+            beam = Ellipse((0.5, 0.5), width=bmin, height=bmaj, angle=-bpa,
+                           facecolor='gray', edgecolor='black', linewidth=2,
+                           alpha=0.5)
 
-        ax.set_xlim(0, 1)
-        ax.set_ylim(0, 1)
-        ax.set_aspect('equal')
+            ax.add_patch(beam)
 
-        ax.set_xlabel('Offset (arcsec)')
-        ax.set_ylabel('Offset (arcsec)')
-        ax.set_title('Beam Shape\nBmajor=%.3f", Bminor=%.3f", PA=%.1f\u00b0' % (bmaj, bmin, bpa))
+            ax.set_xlim(0, 1)
+            ax.set_ylim(0, 1)
+            ax.set_aspect('equal')
 
-        columns = {
-            'bmaj_arcsec': [bmaj],
-            'bmin_arcsec': [bmin],
-            'bpa_deg': [bpa],
-        }
+            ax.set_xlabel('Offset (arcsec)')
+            ax.set_ylabel('Offset (arcsec)')
+            ax.set_title('Beam Shape\nBmajor=%.3f", Bminor=%.3f", PA=%.1f\u00b0' % (bmaj, bmin, bpa))
 
-        if stage == 'imaging':
+            columns = {
+                'bmaj_arcsec': [bmaj],
+                'bmin_arcsec': [bmin],
+                'bpa_deg': [bpa],
+            }
 
-            beam_area_pix = compute_beam_area_pix(
-                bmaj_arcsec=bmaj, bmin_arcsec=bmin,
-                cdelt1_deg=beam_info['cdelt1_deg'],
-                cdelt2_deg=beam_info['cdelt2_deg'])
+            if stage == 'imaging':
 
-            # The escaped '\\n' is kept from the original (issue #7)
+                beam_area_pix = compute_beam_area_pix(
+                    bmaj_arcsec=bmaj, bmin_arcsec=bmin,
+                    cdelt1_deg=beam_info['cdelt1_deg'],
+                    cdelt2_deg=beam_info['cdelt2_deg'])
 
-            stats_text = 'Beam major: %.3f"\\n' % bmaj
-            stats_text += 'Beam minor: %.3f"\\n' % bmin
-            stats_text += 'Beam PA: %.1f\u00b0\\n' % bpa
-            stats_text += 'Beam area: %.1f pix' % beam_area_pix
+                # The escaped '\\n' is kept from the original (issue #7)
 
-            columns['beam_area_pix'] = [beam_area_pix]
+                stats_text = 'Beam major: %.3f"\\n' % bmaj
+                stats_text += 'Beam minor: %.3f"\\n' % bmin
+                stats_text += 'Beam PA: %.1f\u00b0\\n' % bpa
+                stats_text += 'Beam area: %.1f pix' % beam_area_pix
 
-        else:
+                columns['beam_area_pix'] = [beam_area_pix]
 
-            stats_text = 'Beam major: %.3f"\n' % bmaj
-            stats_text += 'Beam minor: %.3f"\n' % bmin
-            stats_text += 'Beam PA: %.1f\u00b0' % bpa
+            else:
 
-        props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
-        ax.text(0.02, 0.98, stats_text, transform=ax.transAxes, fontsize=10,
-                verticalalignment='top', bbox=props)
+                stats_text = 'Beam major: %.3f"\n' % bmaj
+                stats_text += 'Beam minor: %.3f"\n' % bmin
+                stats_text += 'Beam PA: %.1f\u00b0' % bpa
 
-        fig.tight_layout()
+            props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
+            ax.text(0.02, 0.98, stats_text, transform=ax.transAxes, fontsize=10,
+                    verticalalignment='top', bbox=props)
 
-        table = Table(columns)
-        table.meta['stage'] = stage
-        table.meta['infile'] = infile
+            fig.tight_layout()
 
-        utilsQA.save_qa_plot(
-            fig=fig, outfile_root=outfile_root, table=table,
-            dpi=dpi, overwrite=True)
+            table = Table(columns)
+            table.meta['stage'] = stage
+            table.meta['infile'] = infile
+            if stage == 'derived':
+                table.meta['res_tag'] = res_tag
+
+            utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table,
+                dpi=dpi, overwrite=True)
+        finally:
+            plt.close(fig)
 
     return (png_file)
