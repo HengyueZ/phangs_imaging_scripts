@@ -307,6 +307,10 @@ Proposed (design draft, not agreed):
 - [ ] Minimal required plot set per check (A5)
 - [ ] How do members' own branches (new plots/checks) get merged into `CMZ-QA`: same review rule as the port? Only after the infrastructure is in place?
 - [ ] Reporting layer: reuse Daizhong's HTML report/portal, Annie's `cmz_qa_site` (GitHub Pages), or both?
+- [ ] Layout below `qa_root` (A5; raised in Francesco's infrastructure review, 2026-12-02, #17): QA nests `{stage}/{t}_{c}_{p}/{plot}.png`, while every other stage writes flat `{t}_{c}_{p}_{ext}.fits` files into one directory per target. Keep the nested layout (easier to browse) or switch to flat `{t}_{c}_{p}_{stage}_{plot}.png`? Hengyue leans towards keeping it nested
+- [ ] Provenance in the QA tables (A9; same review): record the pipeline `__version__` (as `sc*` routines do in FITS history) and the input file in each ECSV's `table.meta`? The input file is already there; the version would be a cheap first step towards A9
+- [ ] `imaging_method_override` (same review): `ImagingHandler` can switch the imaging method per target, config or product, but QA (like `loop_postprocess`) takes one global `imaging_method`, so overridden setups show up as "missing input". Accept, or make QA read the override?
+- [ ] Missing `qa_root` (same review): users without `qa_root` see two warnings on every pipeline run (as for `vfield_root`). Keep as warnings, or lower to `logger.info` since QA is opt-in?
  
 ## 8. Next actions
  
@@ -385,3 +389,9 @@ Status as received; not yet tested on PHANGS-CMZs products.
 - `casaImagingRoutines.check_noise_convergence()` (+ tests): candidate basis for I3.
 - `handlerTestImaging`: beam properties, PSF radial profiles, CSV summary (relevant to I1, P3).
 - `utilsTheoreticalNoise`: theoretical noise maps from AOT pointings (candidate noise reference for P4, I5).
+
+**Reuse candidates from the infrastructure review** (Francesco, 2026-12-02, #17), in addition to those listed in the port issues:
+- `cube_statistics` (#5): spectral-cube per-channel reductions (`cube.mean/std/max/median(axis=(1, 2), how='slice')`) would replace most of `compute_cube_statistics` and give units from BUNIT (extends #5's "read with spectral-cube" candidate). `scMosaicRoutines.noise_for_cube(infile, pbfile, maskfile, exclude_mask)` is an existing pure-Python cube noise estimate with PB and mask handling (`mad_zero_centered`), a candidate for the "RMS" cleanup.
+- File names: `QAHandler._fname_dict` re-encodes names defined in `PostProcessHandler._fname_dict`, `casaImagingRoutines.export_imaging_to_fits` and `DerivedHandler._fname_dict`. The copy is needed for now (the first two sit behind the CASA import guard), but it can drift (#16; `utilsFilenames.get_derived_rootname` already gives names `DerivedHandler` doesn't write). Later refactor, upstream change, own issue: product-name construction in pure-Python `utilsFilenames` helpers used by all handlers.
+- Results bookkeeping (`_record_qa_result`, `_report_qa_results`) does the same job as `TestImagingHandler`'s `_test_results`, `get_results`, `print_summary` and `export_summary_csv`. Not reusable (CASA guard, test-imaging specific), but A2 should follow its pattern and names.
+- Matplotlib setup: `utilsTestImagingPlots` forces the Agg backend on import; the QA plot modules don't set a backend. Decide on one setup for both plot modules in the #5 cleanup (with the DPI and style differences).
