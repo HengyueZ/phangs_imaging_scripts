@@ -111,7 +111,7 @@ Open design decisions:
 | A2 | QA results format | (i) one record per *target × product × check*: status, metric values, thresholds used, plot paths. (ii) Design draft: one row per *metric* (long format), raw values stored, pass/warn/fail computed from the thresholds file at a `collect` step, so retuning thresholds needs no QA rerun and X1–X3 read raw metrics directly. Per-target JSON-lines, aggregated to one table (Parquet / ECSV). | — | _open_ |
 | A3 | CASA vs pure Python | Split checks needing CASA (visibility-level: per-part PSF, sensitivity) from FITS-only checks | Keep separate | _open_ |
 | A4 | Thresholds | Config/key file, never hard-coded; per-target/per-product overrides? | Config | _open_ |
-| A5 | Plots | Standard per-target diagnostic directory + naming convention (draft: `qa/plots/<target>/<product>/<config>/<check_id>.png` + thumbnails); minimal required plot set per check | — | Partly decided (2026-11-23): QA output goes under a new `qa_root` entry in `master_key.txt`, parsed by `KeyHandler` and created by `make_missing_directories` like the other stage roots. Layout below `qa_root`, naming convention and minimal plot set still open |
+| A5 | Plots | Standard per-target diagnostic directory + naming convention (draft: `qa/plots/<target>/<product>/<config>/<check_id>.png` + thumbnails); minimal required plot set per check | — | Partly decided (2026-11-23): QA output goes under a new `qa_root` entry in `master_key.txt`, parsed by `KeyHandler` and created by `make_missing_directories` like the other stage roots. Layout below `qa_root` decided (2026-12-02): `{qa_root}/{dir_key target}/{stage}/{t}_{c}_{p}[_{res_tag}]/{plot}.png` + `{plot}.ecsv`, nested rather than flat like the other stage roots. Minimal plot set still open |
 | A6 | Integration of Annie/Daizhong scripts (external) | Port into new framework vs wrap as-is; maintenance falls to us either way | — | Port Daizhong's Python code (which already ports Annie's older IDL), validated against his original outputs on NGC1097 (2026-11-18) |
 | A7 | Reporting or gating? | (a) QA only reports; (b) a QA fail can block downstream stages (opt-in key-file flag). Determines whether QA hooks are needed inside existing handlers. | — | _open_ |
 | A8 | Retroactive QA | Must QA run on already-existing products? If yes, checks must work without in-process records, e.g. I3 must parse logs or degrade gracefully. | — | _open_ |
@@ -307,7 +307,7 @@ Proposed (design draft, not agreed):
 - [ ] Minimal required plot set per check (A5)
 - [ ] How do members' own branches (new plots/checks) get merged into `CMZ-QA`: same review rule as the port? Only after the infrastructure is in place?
 - [ ] Reporting layer: reuse Daizhong's HTML report/portal, Annie's `cmz_qa_site` (GitHub Pages), or both?
-- [ ] Layout below `qa_root` (A5; raised in Francesco's infrastructure review, 2026-12-02, #17): QA nests `{stage}/{t}_{c}_{p}/{plot}.png`, while every other stage writes flat `{t}_{c}_{p}_{ext}.fits` files into one directory per target. Keep the nested layout (easier to browse) or switch to flat `{t}_{c}_{p}_{stage}_{plot}.png`? Hengyue leans towards keeping it nested
+- [x] ~~Layout below `qa_root` (A5; raised in Francesco's infrastructure review, #17): nested `{stage}/{t}_{c}_{p}/{plot}.png` or flat `{t}_{c}_{p}_{stage}_{plot}.png`?~~ Keep the nested layout (team, 2026-12-02; see §9)
 - [ ] Provenance in the QA tables (A9; same review): record the pipeline `__version__` (as `sc*` routines do in FITS history) and the input file in each ECSV's `table.meta`? The input file is already there; the version would be a cheap first step towards A9
 - [ ] `imaging_method_override` (same review): `ImagingHandler` can switch the imaging method per target, config or product, but QA (like `loop_postprocess`) takes one global `imaging_method`, so overridden setups show up as "missing input". Accept, or make QA read the override?
 - [ ] Missing `qa_root` (same review): users without `qa_root` see two warnings on every pipeline run (as for `vfield_root`). Keep as warnings, or lower to `logger.info` since QA is opt-in?
@@ -337,6 +337,7 @@ Proposed (design draft, not agreed):
  
 | Date | Decision | Who |
 |---|---|---|
+| 2026-12-02 | A5 (partial): QA output layout below `qa_root` is nested, `{qa_root}/{target}/{stage}/{t}_{c}_{p}[_{res_tag}]/{plot}.png` + `{plot}.ecsv` (target directory from `dir_key`), not flat like the other stage roots; raised in Francesco's review (#17) | Team (presented by Hengyue) |
 | 2026-11-26 | Each issue is developed on a branch `QA-build-<task name>` off `QA-build` and merged via a PR into `QA-build` after review by team members; the PR shows Daizhong's and our plot side by side (§3 rule 7) | Team meeting |
 | 2026-11-26 | Every bug found in Daizhong's code while porting is recorded and gets its own fix issue; the port itself stays faithful (§3 rule 9) | Team meeting |
 | 2026-11-26 | Plot data saved as astropy Tables (ECSV) instead of `.npz` (§3 rule 10) | Team meeting |
