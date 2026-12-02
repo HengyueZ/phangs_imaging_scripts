@@ -194,6 +194,11 @@ def test_loop_qa_found_input(key_handler):
     assert sorted(table.colnames) == ["channels", "max", "mean", "median", "min", "std"]
     assert table.meta["stage"] == "imaging"
 
+    assert os.path.isfile(os.path.join(outdir, "channel_maps.png"))
+    table = Table.read(os.path.join(outdir, "channel_maps.ecsv"))
+    assert sorted(table.colnames) == ["channel", "velocity_kms", "vmax", "vmin"]
+    assert table.meta["stage"] == "imaging"
+
 
 def test_loop_qa_unreadable_input(key_handler):
     """An input file that cannot be read is recorded as failed, not raised."""
@@ -239,17 +244,19 @@ def test_plot_cube_statistics_postprocess(tmp_path):
     assert os.path.getmtime(outfile_root + ".ecsv") == mtime
 
 
-def test_plot_cube_statistics_rejects_4d(tmp_path):
-    """A cube that is not 3D raises, so the handler records the check as failed."""
+@pytest.mark.parametrize("shape", [(3, 3), (1, 2, 3, 3)])
+def test_open_qa_cube_rejects_non_3d(tmp_path, shape):
+    """A 2D or 4D input raises, so the handler records the check as failed."""
 
     from astropy.io import fits
     from phangsPipeline import utilsQAModulePlots
 
-    infile = str(tmp_path / "cube4d.fits")
-    fits.PrimaryHDU(np.zeros((1, 2, 3, 3), dtype=np.float32)).writeto(infile)
+    infile = str(tmp_path / "notcube.fits")
+    fits.PrimaryHDU(np.zeros(shape, dtype=np.float32)).writeto(infile)
 
     with pytest.raises(ValueError):
-        utilsQAModulePlots.compute_cube_statistics(infile=infile)
+        with utilsQAModulePlots.open_qa_cube(infile=infile):
+            pass
 
 
 def test_get_channel_map_indices():
@@ -264,6 +271,9 @@ def test_get_channel_map_indices():
     assert utilsQAModulePlots.get_channel_map_indices(nchan=31) == list(range(16))
     # Fewer channels than panels: all of them
     assert utilsQAModulePlots.get_channel_map_indices(nchan=3) == [0, 1, 2]
+    # No panels requested: error, not a division by zero
+    with pytest.raises(ValueError):
+        utilsQAModulePlots.get_channel_map_indices(nchan=3, n_channels=0)
 
 
 def test_get_channel_map_velocity():
@@ -272,12 +282,19 @@ def test_get_channel_map_velocity():
     from astropy.io import fits
     from phangsPipeline import utilsQAModulePlots
 
+    # Spectral axis of the NGC 1097 cubes. Expected values for channel
+    # 14 as shown by Daizhong's plots (imaging 35.6 km/s, postprocess
+    # 1533.6 km/s); the postprocess value is the one in the validated
+    # NGC 1097 table.
     header = fits.Header({"CRVAL3": 1569155.544935, "CDELT3": -2540.612880026})
 
-    vel = utilsQAModulePlots.get_channel_map_velocity(header=header, ichan=14, stage="imaging")
-    assert vel == (1569155.544935 - (1569155.544935 + 14 * -2540.612880026)) / 1e3
-    vel = utilsQAModulePlots.get_channel_map_velocity(header=header, ichan=14, stage="postprocess")
-    assert vel == (1569155.544935 + 14 * -2540.612880026) / 1e3
+    for crpix3 in [1.0, 10.0]:
+        # CRPIX3 is ignored, as in the original (#11). The fix changes this.
+        header["CRPIX3"] = crpix3
+        vel = utilsQAModulePlots.get_channel_map_velocity(header=header, ichan=14, stage="imaging")
+        assert vel == pytest.approx(35.568580320364, rel=1e-12)
+        vel = utilsQAModulePlots.get_channel_map_velocity(header=header, ichan=14, stage="postprocess")
+        assert vel == pytest.approx(1533.5869646146357, rel=1e-12)
 
 
 def test_plot_channel_maps(tmp_path):
@@ -358,3 +375,21 @@ def test_save_qa_plot(tmp_path):
     fig, ax = plt.subplots()
     assert not utilsQA.save_qa_plot(fig=fig, outfile_root=outfile_root,
                                     table={"channels": channels})
+
+
+def test_plot_channel_maps_closes_figure_on_error(tmp_path):
+    """A cube without RA/Dec axes fails in the plot, and the figure is closed."""
+
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from astropy.io import fits
+    from phangsPipeline import utilsQAModulePlots
+
+    infile = str(tmp_path / "nowcs.fits")
+    fits.PrimaryHDU(np.ones((3, 4, 4), dtype=np.float32)).writeto(infile)
+
+    plt.close("all")
+    with pytest.raises(Exception):
+        utilsQAModulePlots.plot_channel_maps(
+            infile=infile, outfile_root=str(tmp_path / "channel_maps"), stage="imaging")
+    assert plt.get_fignums() == []

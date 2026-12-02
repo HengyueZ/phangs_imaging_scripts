@@ -61,6 +61,23 @@ def open_qa_cube(infile=None):
     code indexes data[ichan], which only works for a 3D cube, so
     anything else raises a ValueError.
 
+    Only the channels that are indexed are read from disk. This
+    assumes floating-point data, as written by the pipeline: for
+    integer data with BSCALE/BZERO, astropy scales, and so reads,
+    the whole cube on first access.
+
+    Args:
+        infile (str): Name of the FITS cube.
+
+    Yields:
+        tuple: (header, data), the primary HDU header and the memory
+        mapped data array (nchan, ny, nx). Both are only valid inside
+        the with block; copy what is needed after it.
+
+    Raises:
+        ValueError: If the primary HDU does not hold a 3D cube with
+            at least one channel.
+
     Example:
         with open_qa_cube(infile) as (header, data):
             plane = np.array(data[0])
@@ -268,92 +285,99 @@ def plot_cube_statistics(
 
         fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 
-        if stage == 'imaging':
+        # Close the figure also if something fails before it is saved
+        # (save_qa_plot closes it after a successful save), so that a
+        # failing cube does not keep it in memory
 
-            axes[0, 0].plot(channels, means, 'b-', label='Mean', linewidth=1)
-            axes[0, 0].plot(channels, medians, 'g-', label='Median', linewidth=1)
-            axes[0, 0].set_xlabel('Channel')
-            axes[0, 0].set_ylabel('Flux (Jy/beam)')
-            axes[0, 0].set_title('Mean/Median per Channel')
-            axes[0, 0].legend()
-            axes[0, 0].grid(True, alpha=0.3)
+        try:
+            if stage == 'imaging':
 
-            axes[0, 1].plot(channels, stds, 'r-', label='Std Dev', linewidth=1)
-            axes[0, 1].set_xlabel('Channel')
-            axes[0, 1].set_ylabel('RMS (Jy/beam)')
-            axes[0, 1].set_title('RMS per Channel')
-            axes[0, 1].legend()
-            axes[0, 1].grid(True, alpha=0.3)
+                axes[0, 0].plot(channels, means, 'b-', label='Mean', linewidth=1)
+                axes[0, 0].plot(channels, medians, 'g-', label='Median', linewidth=1)
+                axes[0, 0].set_xlabel('Channel')
+                axes[0, 0].set_ylabel('Flux (Jy/beam)')
+                axes[0, 0].set_title('Mean/Median per Channel')
+                axes[0, 0].legend()
+                axes[0, 0].grid(True, alpha=0.3)
 
-            axes[1, 0].plot(channels, maxs, 'b-', label='Max', linewidth=1)
-            axes[1, 0].plot(channels, mins, 'r-', label='Min', linewidth=1)
-            axes[1, 0].set_xlabel('Channel')
-            axes[1, 0].set_ylabel('Flux (Jy/beam)')
-            axes[1, 0].set_title('Min/Max per Channel')
-            axes[1, 0].legend()
-            axes[1, 0].grid(True, alpha=0.3)
+                axes[0, 1].plot(channels, stds, 'r-', label='Std Dev', linewidth=1)
+                axes[0, 1].set_xlabel('Channel')
+                axes[0, 1].set_ylabel('RMS (Jy/beam)')
+                axes[0, 1].set_title('RMS per Channel')
+                axes[0, 1].legend()
+                axes[0, 1].grid(True, alpha=0.3)
 
-            axes[1, 1].semilogy(channels, np.abs(maxs), 'b-', label='|Max|', linewidth=1)
-            axes[1, 1].semilogy(channels, stds, 'r-', label='RMS', linewidth=1)
-            axes[1, 1].set_xlabel('Channel')
-            axes[1, 1].set_ylabel('Flux (Jy/beam)')
-            axes[1, 1].set_title('Peak/RMS per Channel (log)')
-            axes[1, 1].legend()
-            axes[1, 1].grid(True, alpha=0.3)
+                axes[1, 0].plot(channels, maxs, 'b-', label='Max', linewidth=1)
+                axes[1, 0].plot(channels, mins, 'r-', label='Min', linewidth=1)
+                axes[1, 0].set_xlabel('Channel')
+                axes[1, 0].set_ylabel('Flux (Jy/beam)')
+                axes[1, 0].set_title('Min/Max per Channel')
+                axes[1, 0].legend()
+                axes[1, 0].grid(True, alpha=0.3)
 
-            columns = {
-                'channels': channels,
-                'mean': means,
-                'median': medians,
-                'std': stds,
-                'min': mins,
-                'max': maxs,
-            }
+                axes[1, 1].semilogy(channels, np.abs(maxs), 'b-', label='|Max|', linewidth=1)
+                axes[1, 1].semilogy(channels, stds, 'r-', label='RMS', linewidth=1)
+                axes[1, 1].set_xlabel('Channel')
+                axes[1, 1].set_ylabel('Flux (Jy/beam)')
+                axes[1, 1].set_title('Peak/RMS per Channel (log)')
+                axes[1, 1].legend()
+                axes[1, 1].grid(True, alpha=0.3)
 
-        if stage == 'postprocess':
+                columns = {
+                    'channels': channels,
+                    'mean': means,
+                    'median': medians,
+                    'std': stds,
+                    'min': mins,
+                    'max': maxs,
+                }
 
-            axes[0, 0].plot(channels, means, 'b-', linewidth=1)
-            axes[0, 0].set_xlabel('Channel')
-            axes[0, 0].set_ylabel('Mean (K)')
-            axes[0, 0].set_title('Mean per Channel')
-            axes[0, 0].grid(True, alpha=0.3)
+            if stage == 'postprocess':
 
-            axes[0, 1].plot(channels, stds, 'r-', linewidth=1)
-            axes[0, 1].set_xlabel('Channel')
-            axes[0, 1].set_ylabel('RMS (K)')
-            axes[0, 1].set_title('RMS per Channel')
-            axes[0, 1].grid(True, alpha=0.3)
+                axes[0, 0].plot(channels, means, 'b-', linewidth=1)
+                axes[0, 0].set_xlabel('Channel')
+                axes[0, 0].set_ylabel('Mean (K)')
+                axes[0, 0].set_title('Mean per Channel')
+                axes[0, 0].grid(True, alpha=0.3)
 
-            axes[1, 0].plot(channels, maxs, 'b-', linewidth=1)
-            axes[1, 0].set_xlabel('Channel')
-            axes[1, 0].set_ylabel('Max (K)')
-            axes[1, 0].set_title('Max per Channel')
-            axes[1, 0].grid(True, alpha=0.3)
+                axes[0, 1].plot(channels, stds, 'r-', linewidth=1)
+                axes[0, 1].set_xlabel('Channel')
+                axes[0, 1].set_ylabel('RMS (K)')
+                axes[0, 1].set_title('RMS per Channel')
+                axes[0, 1].grid(True, alpha=0.3)
 
-            axes[1, 1].semilogy(channels, np.abs(maxs), 'b-', label='|Max|', linewidth=1)
-            axes[1, 1].semilogy(channels, stds, 'r-', label='RMS', linewidth=1)
-            axes[1, 1].set_xlabel('Channel')
-            axes[1, 1].set_ylabel('(K)')
-            axes[1, 1].set_title('Peak/RMS (log)')
-            axes[1, 1].legend()
-            axes[1, 1].grid(True, alpha=0.3)
+                axes[1, 0].plot(channels, maxs, 'b-', linewidth=1)
+                axes[1, 0].set_xlabel('Channel')
+                axes[1, 0].set_ylabel('Max (K)')
+                axes[1, 0].set_title('Max per Channel')
+                axes[1, 0].grid(True, alpha=0.3)
 
-            columns = {
-                'channels': channels,
-                'mean': means,
-                'std': stds,
-                'max': maxs,
-            }
+                axes[1, 1].semilogy(channels, np.abs(maxs), 'b-', label='|Max|', linewidth=1)
+                axes[1, 1].semilogy(channels, stds, 'r-', label='RMS', linewidth=1)
+                axes[1, 1].set_xlabel('Channel')
+                axes[1, 1].set_ylabel('(K)')
+                axes[1, 1].set_title('Peak/RMS (log)')
+                axes[1, 1].legend()
+                axes[1, 1].grid(True, alpha=0.3)
 
-        fig.tight_layout()
+                columns = {
+                    'channels': channels,
+                    'mean': means,
+                    'std': stds,
+                    'max': maxs,
+                }
 
-        table = Table(columns)
-        table.meta['stage'] = stage
-        table.meta['infile'] = infile
+            fig.tight_layout()
 
-        utilsQA.save_qa_plot(
-            fig=fig, outfile_root=outfile_root, table=table,
-            dpi=dpi, overwrite=True)
+            table = Table(columns)
+            table.meta['stage'] = stage
+            table.meta['infile'] = infile
+
+            utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table,
+                dpi=dpi, overwrite=True)
+        finally:
+            plt.close(fig)
 
     return (png_file)
 
@@ -369,7 +393,21 @@ def get_channel_map_indices(nchan=None, n_channels=16):
     the step is nchan // n_channels and only the first n_channels
     indices are kept, so the last channels are never shown (e.g.
     channels 211-235 of a 236-channel cube, issue #11).
+
+    Args:
+        nchan (int): Number of channels in the cube.
+        n_channels (int, optional): Maximum number of channels to
+            show. Defaults to 16, as in the original package.
+
+    Returns:
+        list of int: Indices of the channels to show.
+
+    Raises:
+        ValueError: If n_channels is smaller than 1.
     """
+
+    if n_channels is None or n_channels < 1:
+        raise ValueError("n_channels must be at least 1, got " + str(n_channels))
 
     chan_step = max(1, nchan // n_channels)
     channel_indices = list(range(0, nchan, chan_step))[:n_channels]
@@ -394,6 +432,15 @@ def get_channel_map_velocity(header=None, ichan=None, stage=None):
         - postprocess: (CRVAL3 + i * CDELT3) / 1e3, correct only for
           a velocity axis in m/s with CRPIX3 = 1.
         - Both ignore CRPIX3, CTYPE3 and CUNIT3.
+
+    Args:
+        header (astropy.io.fits.Header): Header of the cube.
+        ichan (int): Channel index (0-based).
+        stage (str): 'imaging' or 'postprocess'.
+
+    Returns:
+        float: The value shown in the panel title, in km/s for a
+        velocity axis in m/s.
     """
 
     crval3 = header.get('CRVAL3', 0.0)
@@ -510,46 +557,53 @@ def plot_channel_maps(
 
         fig = plt.figure(figsize=(3.5 * n_cols, 3.5 * n_rows))
 
-        for i, ichan in enumerate(channel_indices):
-            ax = fig.add_subplot(n_rows, n_cols, i + 1, projection=wcs)
+        # Close the figure also if something fails before it is saved
+        # (save_qa_plot closes it after a successful save), so that a
+        # failing cube does not keep it in memory
 
-            channel_data = planes[i]
+        try:
+            for i, ichan in enumerate(channel_indices):
+                ax = fig.add_subplot(n_rows, n_cols, i + 1, projection=wcs)
 
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                vmin = np.nanpercentile(channel_data, 5)
-                vmax = np.nanpercentile(channel_data, 95)
+                channel_data = planes[i]
 
-            ax.imshow(channel_data, origin='lower', cmap='viridis',
-                      vmin=vmin, vmax=vmax)
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    vmin = np.nanpercentile(channel_data, 5)
+                    vmax = np.nanpercentile(channel_data, 95)
 
-            ax.coords[0].set_major_formatter('hh:mm:ss.s')
-            ax.coords[1].set_major_formatter('dd:mm:ss')
+                ax.imshow(channel_data, origin='lower', cmap='viridis',
+                          vmin=vmin, vmax=vmax)
 
-            vel = get_channel_map_velocity(header=header, ichan=ichan, stage=stage)
+                ax.coords[0].set_major_formatter('hh:mm:ss.s')
+                ax.coords[1].set_major_formatter('dd:mm:ss')
 
-            ax.set_title('Ch %d (%.1f km/s)' % (ichan, vel), fontsize=8)
-            ax.set_xlabel('')
-            ax.set_ylabel('')
+                vel = get_channel_map_velocity(header=header, ichan=ichan, stage=stage)
 
-            velocities.append(vel)
-            vmins.append(float(vmin))
-            vmaxs.append(float(vmax))
+                ax.set_title('Ch %d (%.1f km/s)' % (ichan, vel), fontsize=8)
+                ax.set_xlabel('')
+                ax.set_ylabel('')
 
-        fig.tight_layout()
+                velocities.append(vel)
+                vmins.append(float(vmin))
+                vmaxs.append(float(vmax))
 
-        table = Table({
-            'channel': np.array(channel_indices, dtype=int),
-            'velocity_kms': np.array(velocities, dtype=float),
-            'vmin': np.array(vmins, dtype=float),
-            'vmax': np.array(vmaxs, dtype=float),
-        })
-        table.meta['stage'] = stage
-        table.meta['infile'] = infile
-        table.meta['n_channels'] = n_channels
+            fig.tight_layout()
 
-        utilsQA.save_qa_plot(
-            fig=fig, outfile_root=outfile_root, table=table,
-            dpi=dpi, overwrite=True)
+            table = Table({
+                'channel': np.array(channel_indices, dtype=int),
+                'velocity_kms': np.array(velocities, dtype=float),
+                'vmin': np.array(vmins, dtype=float),
+                'vmax': np.array(vmaxs, dtype=float),
+            })
+            table.meta['stage'] = stage
+            table.meta['infile'] = infile
+            table.meta['n_channels'] = n_channels
+
+            utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table,
+                dpi=dpi, overwrite=True)
+        finally:
+            plt.close(fig)
 
     return (png_file)
