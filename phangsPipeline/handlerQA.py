@@ -622,6 +622,19 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 'overwrite': overwrite,
             })
 
+        # Channel maps (issue #10)
+
+        self._run_qa_check(
+            stage=stage, target=target, config=config, product=product,
+            check='channel_maps',
+            function=utilsQAModulePlots.plot_channel_maps,
+            function_kwargs={
+                'infile': os.path.abspath(indir) + '/' + input_file,
+                'outfile_root': outdir + 'channel_maps',
+                'stage': stage,
+                'overwrite': overwrite,
+            })
+
         return (None)
 
     def task_qa_postprocess(
@@ -677,6 +690,19 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'beam_info',
+                'stage': stage,
+                'overwrite': overwrite,
+            })
+
+        # Channel maps (issue #10)
+
+        self._run_qa_check(
+            stage=stage, target=target, config=config, product=product,
+            check='channel_maps',
+            function=utilsQAModulePlots.plot_channel_maps,
+            function_kwargs={
+                'infile': os.path.abspath(indir) + '/' + input_file,
+                'outfile_root': outdir + 'channel_maps',
                 'stage': stage,
                 'overwrite': overwrite,
             })

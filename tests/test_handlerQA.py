@@ -182,6 +182,12 @@ def _write_test_cube(filename, beam=None):
     data[0, 0, 0] = np.nan
     data[2] = np.nan
     hdu = fits.PrimaryHDU(data)
+    # RA/Dec/velocity WCS like the pipeline cubes (needed by the channel maps)
+    for key, value in [("CTYPE1", "RA---SIN"), ("CRVAL1", 180.0), ("CDELT1", -1e-4), ("CRPIX1", 3.0),
+                       ("CTYPE2", "DEC--SIN"), ("CRVAL2", -30.0), ("CDELT2", 1e-4), ("CRPIX2", 2.0),
+                       ("CTYPE3", "VRAD"), ("CRVAL3", 1.0e6), ("CDELT3", -2500.0), ("CRPIX3", 1.0),
+                       ("CUNIT3", "m/s")]:
+        hdu.header[key] = value
     if beam is not None:
         hdu.header["BMAJ"], hdu.header["BMIN"], hdu.header["BPA"] = beam
         hdu.header["CDELT1"] = -0.1 / 3600.0
@@ -204,7 +210,7 @@ def test_loop_qa_found_input(key_handler):
 
     # The test cube has no beam keywords, so beam_info is skipped, not failed
     assert [(r["check"], r["status"]) for r in results] == [
-        ("cube_statistics", "done"), ("beam_info", "skipped")]
+        ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done")]
     assert results[1]["reason"].startswith("No valid beam information")
 
     outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
@@ -212,6 +218,11 @@ def test_loop_qa_found_input(key_handler):
     assert os.path.isfile(os.path.join(outdir, "cube_statistics.png"))
     table = Table.read(os.path.join(outdir, "cube_statistics.ecsv"))
     assert sorted(table.colnames) == ["channels", "max", "mean", "median", "min", "std"]
+    assert table.meta["stage"] == "imaging"
+
+    assert os.path.isfile(os.path.join(outdir, "channel_maps.png"))
+    table = Table.read(os.path.join(outdir, "channel_maps.ecsv"))
+    assert sorted(table.colnames) == ["channel", "velocity_kms", "vmax", "vmin"]
     assert table.meta["stage"] == "imaging"
 
 
@@ -225,7 +236,7 @@ def test_loop_qa_unreadable_input(key_handler):
     results = _qa_handler(key_handler).loop_qa(do_postprocess=True)
 
     assert [(r["check"], r["status"]) for r in results] == [
-        ("cube_statistics", "failed"), ("beam_info", "failed")]
+        ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed")]
 
 
 def test_plot_cube_statistics_postprocess(tmp_path):
@@ -259,17 +270,82 @@ def test_plot_cube_statistics_postprocess(tmp_path):
     assert os.path.getmtime(outfile_root + ".ecsv") == mtime
 
 
-def test_plot_cube_statistics_rejects_4d(tmp_path):
-    """A cube that is not 3D raises, so the handler records the check as failed."""
+@pytest.mark.parametrize("shape", [(3, 3), (1, 2, 3, 3)])
+def test_open_qa_cube_rejects_non_3d(tmp_path, shape):
+    """A 2D or 4D input raises, so the handler records the check as failed."""
 
     from astropy.io import fits
     from phangsPipeline import utilsQAModulePlots
 
-    infile = str(tmp_path / "cube4d.fits")
-    fits.PrimaryHDU(np.zeros((1, 2, 3, 3), dtype=np.float32)).writeto(infile)
+    infile = str(tmp_path / "notcube.fits")
+    fits.PrimaryHDU(np.zeros(shape, dtype=np.float32)).writeto(infile)
 
     with pytest.raises(ValueError):
-        utilsQAModulePlots.compute_cube_statistics(infile=infile)
+        with utilsQAModulePlots.open_qa_cube(infile=infile):
+            pass
+
+
+def test_get_channel_map_indices():
+    """Channel selection reproduces the original, including the missing last channels (#11)."""
+
+    from phangsPipeline import utilsQAModulePlots
+
+    # 236 channels: step 14, last panel is channel 210
+    indices = utilsQAModulePlots.get_channel_map_indices(nchan=236, n_channels=16)
+    assert indices == list(range(0, 211, 14))
+    # 31 channels: step 1, only channels 0-15
+    assert utilsQAModulePlots.get_channel_map_indices(nchan=31) == list(range(16))
+    # Fewer channels than panels: all of them
+    assert utilsQAModulePlots.get_channel_map_indices(nchan=3) == [0, 1, 2]
+    # No panels requested: error, not a division by zero
+    with pytest.raises(ValueError):
+        utilsQAModulePlots.get_channel_map_indices(nchan=3, n_channels=0)
+
+
+def test_get_channel_map_velocity():
+    """Panel velocities reproduce the original arithmetic for each stage (#11)."""
+
+    from astropy.io import fits
+    from phangsPipeline import utilsQAModulePlots
+
+    # Spectral axis of the NGC 1097 cubes. Expected values for channel
+    # 14 as shown by Daizhong's plots (imaging 35.6 km/s, postprocess
+    # 1533.6 km/s); the postprocess value is the one in the validated
+    # NGC 1097 table.
+    header = fits.Header({"CRVAL3": 1569155.544935, "CDELT3": -2540.612880026})
+
+    for crpix3 in [1.0, 10.0]:
+        # CRPIX3 is ignored, as in the original (#11). The fix changes this.
+        header["CRPIX3"] = crpix3
+        vel = utilsQAModulePlots.get_channel_map_velocity(header=header, ichan=14, stage="imaging")
+        assert vel == pytest.approx(35.568580320364, rel=1e-12)
+        vel = utilsQAModulePlots.get_channel_map_velocity(header=header, ichan=14, stage="postprocess")
+        assert vel == pytest.approx(1533.5869646146357, rel=1e-12)
+
+
+def test_plot_channel_maps(tmp_path):
+    """One table row per panel; an all-NaN channel still gives a plot."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAModulePlots
+
+    infile = str(tmp_path / "cube.fits")
+    data = _write_test_cube(infile)
+    outfile_root = str(tmp_path / "qa" / "channel_maps")
+
+    png_file = utilsQAModulePlots.plot_channel_maps(
+        infile=infile, outfile_root=outfile_root, stage="postprocess")
+
+    assert png_file == outfile_root + ".png"
+    assert os.path.isfile(png_file)
+    table = Table.read(outfile_root + ".ecsv")
+    assert sorted(table.colnames) == ["channel", "velocity_kms", "vmax", "vmin"]
+    np.testing.assert_array_equal(table["channel"], [0, 1, 2])
+    assert table["vmin"][1] == float(np.nanpercentile(data[1], 5))
+    assert table["vmax"][1] == float(np.nanpercentile(data[1], 95))
+    assert np.isnan(table["vmin"][2])
+    assert table.meta["stage"] == "postprocess"
+    assert table.meta["n_channels"] == 16
 
 
 def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
@@ -469,3 +545,21 @@ def test_save_qa_plot(tmp_path):
     fig, ax = plt.subplots()
     assert not utilsQA.save_qa_plot(fig=fig, outfile_root=outfile_root,
                                     table={"channels": channels})
+
+
+def test_plot_channel_maps_closes_figure_on_error(tmp_path):
+    """A cube without RA/Dec axes fails in the plot, and the figure is closed."""
+
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from astropy.io import fits
+    from phangsPipeline import utilsQAModulePlots
+
+    infile = str(tmp_path / "nowcs.fits")
+    fits.PrimaryHDU(np.ones((3, 4, 4), dtype=np.float32)).writeto(infile)
+
+    plt.close("all")
+    with pytest.raises(Exception):
+        utilsQAModulePlots.plot_channel_maps(
+            infile=infile, outfile_root=str(tmp_path / "channel_maps"), stage="imaging")
+    assert plt.get_fignums() == []
