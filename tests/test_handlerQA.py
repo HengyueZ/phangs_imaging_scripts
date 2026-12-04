@@ -1,4 +1,5 @@
 import importlib.util
+import logging
 import os
 
 import numpy as np
@@ -142,6 +143,21 @@ def test_fname_dict_sdintimaging(key_handler):
     assert fname_dict["derived_cube"] == "testgal_C1_co21.fits"
 
 
+def test_fname_dict_res_tag(key_handler):
+    """Derived names at a resolution follow handlerDerived; other stages are unchanged."""
+
+    fname_dict = _qa_handler(key_handler)._fname_dict(
+        target=_TARGET, config=_CONFIG, product=_PRODUCT, res_tag="0p5as")
+
+    assert fname_dict["qa_stem"] == "testgal_C1_co21_0p5as"
+    assert fname_dict["derived_cube"] == "testgal_C1_co21_0p5as.fits"
+    assert fname_dict["derived_noise"] == "testgal_C1_co21_0p5as_noise.fits"
+    assert fname_dict["derived_strictmask"] == "testgal_C1_co21_0p5as_strictmask.fits"
+    # The broad mask is the same for all resolutions
+    assert fname_dict["derived_broadmask"] == "testgal_C1_co21_broadmask.fits"
+    assert fname_dict["postprocess_cube"] == "testgal_C1_co21_pbcorr_trimmed_k.fits"
+
+
 def test_loop_qa_missing_inputs(key_handler):
     """With no products on disk, every stage is recorded as skipped and nothing raises."""
 
@@ -153,15 +169,24 @@ def test_loop_qa_missing_inputs(key_handler):
         assert r["reason"].startswith("missing input")
 
 
-def _write_test_cube(filename):
-    """Write a small 3D cube (3 channels) with a NaN pixel and an all-NaN channel."""
+def _write_test_cube(filename, beam=None):
+    """Write a small 3D cube (3 channels) with a NaN pixel and an all-NaN channel.
+
+    beam: optional (bmaj_deg, bmin_deg, bpa_deg) written to the header, with
+    a 0.1 arcsec pixel size.
+    """
 
     from astropy.io import fits
 
     data = np.arange(3 * 4 * 5, dtype=np.float32).reshape(3, 4, 5)
     data[0, 0, 0] = np.nan
     data[2] = np.nan
-    fits.PrimaryHDU(data).writeto(filename, overwrite=True)
+    hdu = fits.PrimaryHDU(data)
+    if beam is not None:
+        hdu.header["BMAJ"], hdu.header["BMIN"], hdu.header["BPA"] = beam
+        hdu.header["CDELT1"] = -0.1 / 3600.0
+        hdu.header["CDELT2"] = 0.1 / 3600.0
+    hdu.writeto(filename, overwrite=True)
 
     return data
 
@@ -177,7 +202,10 @@ def test_loop_qa_found_input(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_imaging=True)
 
-    assert [(r["check"], r["status"]) for r in results] == [("cube_statistics", "done")]
+    # The test cube has no beam keywords, so beam_info is skipped, not failed
+    assert [(r["check"], r["status"]) for r in results] == [
+        ("cube_statistics", "done"), ("beam_info", "skipped")]
+    assert results[1]["reason"].startswith("No valid beam information")
 
     outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
                           "imaging", "testgal_C1_co21")
@@ -196,7 +224,8 @@ def test_loop_qa_unreadable_input(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_postprocess=True)
 
-    assert [(r["check"], r["status"]) for r in results] == [("cube_statistics", "failed")]
+    assert [(r["check"], r["status"]) for r in results] == [
+        ("cube_statistics", "failed"), ("beam_info", "failed")]
 
 
 def test_plot_cube_statistics_postprocess(tmp_path):
@@ -243,6 +272,130 @@ def test_plot_cube_statistics_rejects_4d(tmp_path):
         utilsQAModulePlots.compute_cube_statistics(infile=infile)
 
 
+def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
+    """Derived QA runs at the native and each angular and physical resolution, in order."""
+
+    pytest.importorskip("matplotlib")
+
+    monkeypatch.setattr(key_handler, "get_ang_res_dict",
+                        lambda config=None, product=None: {"1as": 1.0, "0p5as": 0.5})
+    monkeypatch.setattr(key_handler, "get_phys_res_dict",
+                        lambda config=None, product=None: {"150pc": 150.0})
+
+    derived_dir = key_handler.get_derived_dir_for_target(target=_TARGET)
+    os.makedirs(derived_dir, exist_ok=True)
+    bmaj = 0.5 / 3600.0
+    for name in ["testgal_C1_co21.fits", "testgal_C1_co21_0p5as.fits",
+                 "testgal_C1_co21_150pc.fits"]:
+        _write_test_cube(os.path.join(derived_dir, name), beam=(bmaj, bmaj, 0.0))
+
+    results = _qa_handler(key_handler).loop_qa(do_derived=True)
+
+    # 1as is missing on disk (e.g. finer than the native beam) and is skipped
+    assert [(r["res_tag"], r["check"], r["status"]) for r in results] == [
+        (None, "beam_info", "done"),
+        ("0p5as", "beam_info", "done"),
+        ("1as", "all", "skipped"),
+        ("150pc", "beam_info", "done"),
+    ]
+
+    qa_dir = key_handler.get_qa_dir_for_target(target=_TARGET)
+    for stem, res_tag in [("testgal_C1_co21", None), ("testgal_C1_co21_0p5as", "0p5as"),
+                          ("testgal_C1_co21_150pc", "150pc")]:
+        table = Table.read(os.path.join(qa_dir, "derived", stem, "beam_info.ecsv"))
+        assert table.meta["stage"] == "derived"
+        assert table.meta["res_tag"] == res_tag
+        assert "beam_area_pix" not in table.colnames
+
+
+def test_plot_beam_info_imaging(tmp_path):
+    """Beam values and the imaging-only beam area match the original arithmetic."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAModulePlots
+
+    infile = str(tmp_path / "cube.fits")
+    bmaj, bmin, bpa = 0.4 / 3600.0, 0.3 / 3600.0, 30.0
+    _write_test_cube(infile, beam=(bmaj, bmin, bpa))
+    outfile_root = str(tmp_path / "qa" / "beam_info")
+
+    # Compare with the values as stored in the header (FITS cards are text)
+    from astropy.io import fits
+    header = fits.getheader(infile)
+    bmaj, bmin, bpa = header["BMAJ"], header["BMIN"], header["BPA"]
+    cdelt1, cdelt2 = header["CDELT1"], header["CDELT2"]
+
+    png_file = utilsQAModulePlots.plot_beam_info(
+        infile=infile, outfile_root=outfile_root, stage="imaging")
+
+    assert png_file == outfile_root + ".png"
+    assert os.path.isfile(png_file)
+    table = Table.read(outfile_root + ".ecsv")
+    assert len(table) == 1
+    assert table["bmaj_arcsec"][0] == bmaj * 3600.0
+    assert table["bmin_arcsec"][0] == bmin * 3600.0
+    assert table["bpa_deg"][0] == bpa
+    beam_area = np.pi * (bmaj * 3600.0) * (bmin * 3600.0) / (4 * np.log(2))
+    assert table["beam_area_pix"][0] == beam_area / (abs(cdelt1 * 3600) * abs(cdelt2 * 3600))
+    assert table.meta["stage"] == "imaging"
+
+
+def test_plot_beam_info_postprocess_and_no_beam(tmp_path):
+    """Postprocess saves no beam area; a header without a beam raises QACheckSkipped."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQA, utilsQAModulePlots
+
+    infile = str(tmp_path / "cube.fits")
+    _write_test_cube(infile, beam=(0.32 / 3600.0, 0.32 / 3600.0, 0.0))
+    outfile_root = str(tmp_path / "qa" / "beam_info")
+    utilsQAModulePlots.plot_beam_info(
+        infile=infile, outfile_root=outfile_root, stage="postprocess")
+    table = Table.read(outfile_root + ".ecsv")
+    assert sorted(table.colnames) == ["bmaj_arcsec", "bmin_arcsec", "bpa_deg"]
+
+    nobeam = str(tmp_path / "nobeam.fits")
+    _write_test_cube(nobeam)
+    with pytest.raises(utilsQA.QACheckSkipped):
+        utilsQAModulePlots.plot_beam_info(
+            infile=nobeam, outfile_root=str(tmp_path / "qa2" / "beam_info"),
+            stage="postprocess")
+    assert not os.path.exists(tmp_path / "qa2" / "beam_info.png")
+
+
+def test_compute_beam_area_pix_without_cdelt():
+    """Without CDELT the area is inf, as in the original (kept, #7)."""
+
+    from phangsPipeline import utilsQAModulePlots
+
+    with np.errstate(divide="ignore"):
+        area = utilsQAModulePlots.compute_beam_area_pix(
+            bmaj_arcsec=0.32, bmin_arcsec=0.32, cdelt1_deg=0.0, cdelt2_deg=0.0)
+    assert np.isinf(area)
+
+
+def test_plot_beam_info_closes_figure_on_error(tmp_path, monkeypatch):
+    """If saving fails, the error is raised and the figure is closed."""
+
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from phangsPipeline import utilsQA, utilsQAModulePlots
+
+    def _failing_save(**kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(utilsQA, "save_qa_plot", _failing_save)
+
+    infile = str(tmp_path / "cube.fits")
+    _write_test_cube(infile, beam=(0.32 / 3600.0, 0.32 / 3600.0, 0.0))
+
+    plt.close("all")
+    with pytest.raises(OSError):
+        utilsQAModulePlots.plot_beam_info(
+            infile=infile, outfile_root=str(tmp_path / "qa" / "beam_info"), stage="postprocess")
+    assert plt.get_fignums() == []
+
+
 def test_loop_qa_without_qa_root(key_handler_no_qa):
     """Without qa_root, loop_qa reports an error and returns, rather than raising."""
 
@@ -266,6 +419,26 @@ def test_run_qa_check_failure_does_not_raise(key_handler):
 
     results = qa_handler.get_qa_results()
     assert [r["status"] for r in results] == ["failed", "done"]
+
+
+def test_run_qa_check_skipped(key_handler, caplog):
+    """A check raising QACheckSkipped is recorded as skipped with its message,
+    and the log names the cube and resolution."""
+
+    from phangsPipeline import utilsQA
+
+    def _skipped_check():
+        raise utilsQA.QACheckSkipped("does not apply")
+
+    qa_handler = _qa_handler(key_handler)
+    with caplog.at_level(logging.WARNING):
+        assert qa_handler._run_qa_check(stage="derived", target=_TARGET, config=_CONFIG,
+                                        product=_PRODUCT, res_tag="1as", check="skipped",
+                                        function=_skipped_check) is None
+    assert "derived %s %s %s 1as" % (_TARGET, _CONFIG, _PRODUCT) in caplog.text
+
+    results = qa_handler.get_qa_results()
+    assert [(r["status"], r["reason"]) for r in results] == [("skipped", "does not apply")]
 
 
 def test_save_qa_plot(tmp_path):
