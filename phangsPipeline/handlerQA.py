@@ -20,7 +20,11 @@ Output file names:
     {qa_root}/{target}/{stage}/{target}_{config}_{product}/{plot}.ecsv
 
 where stage is one of 'imaging', 'postprocess' or 'derived', and the
-.ecsv file is an astropy Table of the data that were plotted.
+.ecsv file is an astropy Table of the data that were plotted. The
+derived QA is run once per resolution, at the native resolution and
+at each angular and physical resolution in the derived keys (as in
+handlerDerived), and the directory name then ends in _{res_tag},
+e.g. {target}_{config}_{product}_0p5as.
 
 This module is pure Python and does not require CASA.
 
@@ -44,6 +48,7 @@ import os
 
 from . import handlerTemplate
 from . import utilsFilenames
+from . import utilsQA
 from . import utilsQAModulePlots
 
 logger = logging.getLogger(__name__)
@@ -173,9 +178,30 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             for this_target, this_product, this_config in \
                     self.looper(do_targets=True, do_products=True, do_configs=True):
 
-                self.task_qa_derived(
-                    target=this_target, config=this_config, product=this_product,
-                    overwrite=overwrite)
+                # Native resolution first, then all angular and
+                # physical resolutions, in the same order as
+                # handlerDerived.loop_derive_products.
+
+                res_tag_list = [None]
+
+                res_dict = self._kh.get_ang_res_dict(
+                    config=this_config, product=this_product)
+                res_list = list(res_dict)
+                if len(res_list) > 0:
+                    res_list.sort()
+                res_tag_list += res_list
+
+                res_dict = self._kh.get_phys_res_dict(
+                    config=this_config, product=this_product)
+                res_list = list(res_dict)
+                if len(res_list) > 0:
+                    res_list.sort()
+                res_tag_list += res_list
+
+                for this_res_tag in res_tag_list:
+                    self.task_qa_derived(
+                        target=this_target, config=this_config, product=this_product,
+                        res_tag=this_res_tag, overwrite=overwrite)
 
         # Report
 
@@ -193,11 +219,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             config=None,
             product=None,
             imaging_method='tclean',
+            res_tag=None,
     ):
         """
         Function to define the input file names used in the QA. These
         follow the names written by the imaging, postprocess and
-        derived handlers.
+        derived handlers. The res_tag (e.g. '0p5as', default None for
+        the native resolution) only changes the derived file names and
+        the name of the output directory (qa_stem).
         """
 
         # &%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%
@@ -217,11 +246,18 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         fname_dict = {}
 
+        # Resolution string, as in handlerDerived._fname_dict
+
+        fname_dict['res_tag'] = res_tag
+        if res_tag is None:
+            res_tag = ''
+
         # Root of the output directory name for this target, config,
-        # product combination
+        # product (and resolution) combination
 
         fname_dict['qa_stem'] = utilsFilenames.get_cube_filename(
             target=target, config=config, product=product,
+            ext=res_tag,
             casa=False).replace('.fits', '')
 
         # &%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%
@@ -271,18 +307,26 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         # Derived products
         # &%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%
 
-        # FITS names written by handlerDerived at the native
-        # resolution
+        # FITS names written by handlerDerived (see its _fname_dict).
+        # At the native resolution the cube is a copy of the
+        # postprocessed cube; at other resolutions it is convolved.
+        # The broad mask is the same for all resolutions.
 
         fname_dict['derived_cube'] = utilsFilenames.get_cube_filename(
             target=target, config=config, product=product,
+            ext=res_tag,
             casa=False)
 
-        for tag in ['noise', 'strictmask', 'broadmask']:
+        for tag in ['noise', 'strictmask']:
             fname_dict['derived_' + tag] = utilsFilenames.get_cube_filename(
                 target=target, config=config, product=product,
-                ext=tag,
+                ext=res_tag + '_' + tag,
                 casa=False)
+
+        fname_dict['derived_broadmask'] = utilsFilenames.get_cube_filename(
+            target=target, config=config, product=product,
+            ext='broadmask',
+            casa=False)
 
         # &%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%
         # Return
@@ -296,19 +340,25 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             config=None,
             product=None,
             stage=None,
+            res_tag=None,
     ):
         """
         Return the QA output directory for a target, config, product
         and pipeline stage:
 
         {qa_root}/{target}/{stage}/{target}_{config}_{product}/
+
+        or, for a derived product at a resolution res_tag,
+
+        {qa_root}/{target}/{stage}/{target}_{config}_{product}_{res_tag}/
         """
 
         qa_dir = self._kh.get_qa_dir_for_target(target=target, changeto=False)
         if qa_dir is None:
             return (None)
 
-        fname_dict = self._fname_dict(target=target, config=config, product=product)
+        fname_dict = self._fname_dict(
+            target=target, config=config, product=product, res_tag=res_tag)
 
         outdir = os.path.abspath(qa_dir) + '/' + stage + '/' + fname_dict['qa_stem'] + '/'
 
@@ -324,6 +374,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             target=None,
             config=None,
             product=None,
+            res_tag=None,
             check=None,
             status=None,
             reason='',
@@ -339,6 +390,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             'target': target,
             'config': config,
             'product': product,
+            'res_tag': res_tag,
             'check': check,
             'status': status,
             'reason': reason,
@@ -346,10 +398,17 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         }
         self._qa_results.append(result)
 
+        # Name the stage, target, config, product and resolution, so
+        # that the messages for different cubes can be told apart
+
+        where = str(stage) + ' ' + str(target) + ' ' + str(config) + ' ' + str(product)
+        if res_tag is not None:
+            where += ' ' + str(res_tag)
+
         if status == 'done':
-            logger.info("QA " + str(check) + ": done " + str(outfile))
+            logger.info("QA " + str(check) + " (" + where + "): done " + str(outfile))
         else:
-            logger.warning("QA " + str(check) + ": " + str(status) + ": " + str(reason))
+            logger.warning("QA " + str(check) + " (" + where + "): " + str(status) + ": " + str(reason))
 
         return (None)
 
@@ -383,6 +442,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             target=None,
             config=None,
             product=None,
+            res_tag=None,
             check=None,
             function=None,
             function_kwargs=None,
@@ -392,35 +452,45 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         check does not stop the loop. The function is called with the
         keyword arguments in function_kwargs and should return the
         name of the main output file, or None if nothing was made
-        (recorded as failed).
+        (recorded as failed). A function that raises
+        utilsQA.QACheckSkipped (the check does not apply to this
+        input) is recorded as skipped, with the exception message as
+        the reason.
         """
 
         if self._dry_run:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                check=check, status='skipped', reason='dry run')
+                res_tag=res_tag, check=check, status='skipped', reason='dry run')
             return (None)
 
         try:
             if function_kwargs is None:
                 function_kwargs = {}
             outfile = function(**function_kwargs)
+        except utilsQA.QACheckSkipped as e:
+            # The check does not apply to this input (e.g. no single
+            # beam in the header). Not an error.
+            self._record_qa_result(
+                stage=stage, target=target, config=config, product=product,
+                res_tag=res_tag, check=check, status='skipped', reason=str(e))
+            return (None)
         except Exception as e:
             logger.exception("QA check " + str(check) + " failed.")
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                check=check, status='failed', reason=repr(e))
+                res_tag=res_tag, check=check, status='failed', reason=repr(e))
             return (None)
 
         if outfile is None:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                check=check, status='failed', reason='no output made, see log')
+                res_tag=res_tag, check=check, status='failed', reason='no output made, see log')
             return (None)
 
         self._record_qa_result(
             stage=stage, target=target, config=config, product=product,
-            check=check, status='done', outfile=outfile)
+            res_tag=res_tag, check=check, status='done', outfile=outfile)
 
         return (outfile)
 
@@ -436,6 +506,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             product=None,
             input_file=None,
             indir=None,
+            res_tag=None,
     ):
         """
         Shared start of each stage's QA task: report, check that the
@@ -449,6 +520,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         logger.info("&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&")
         logger.info("Running " + stage + " QA for:")
         logger.info(str(target) + " , " + str(product) + " , " + str(config))
+        if res_tag is not None:
+            logger.info("Resolution: " + str(res_tag))
         logger.info("&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&")
         logger.info("")
 
@@ -457,7 +530,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if indir is None:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                check='all', status='skipped', reason='no ' + stage + ' directory for target')
+                res_tag=res_tag, check='all', status='skipped', reason='no ' + stage + ' directory for target')
             return (None)
 
         indir = os.path.abspath(indir) + '/'
@@ -465,7 +538,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if not os.path.isfile(indir + input_file):
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                check='all', status='skipped', reason='missing input ' + indir + input_file)
+                res_tag=res_tag, check='all', status='skipped', reason='missing input ' + indir + input_file)
             return (None)
 
         logger.info("Input file: " + indir + input_file)
@@ -473,11 +546,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         # Output directory
 
         outdir = self._get_qa_outdir(
-            target=target, config=config, product=product, stage=stage)
+            target=target, config=config, product=product, stage=stage,
+            res_tag=res_tag)
         if outdir is None:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                check='all', status='skipped', reason='no qa directory for target')
+                res_tag=res_tag, check='all', status='skipped', reason='no qa directory for target')
             return (None)
 
         logger.info("Output directory: " + outdir)
@@ -531,6 +605,19 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'cube_statistics',
+                'stage': stage,
+                'overwrite': overwrite,
+            })
+
+        # Beam shape (issue #6)
+
+        self._run_qa_check(
+            stage=stage, target=target, config=config, product=product,
+            check='beam_info',
+            function=utilsQAModulePlots.plot_beam_info,
+            function_kwargs={
+                'infile': os.path.abspath(indir) + '/' + input_file,
+                'outfile_root': outdir + 'beam_info',
                 'stage': stage,
                 'overwrite': overwrite,
             })
@@ -594,6 +681,19 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 'overwrite': overwrite,
             })
 
+        # Beam shape (issue #6)
+
+        self._run_qa_check(
+            stage=stage, target=target, config=config, product=product,
+            check='beam_info',
+            function=utilsQAModulePlots.plot_beam_info,
+            function_kwargs={
+                'infile': os.path.abspath(indir) + '/' + input_file,
+                'outfile_root': outdir + 'beam_info',
+                'stage': stage,
+                'overwrite': overwrite,
+            })
+
         # Channel maps (issue #10)
 
         self._run_qa_check(
@@ -614,11 +714,13 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             target=None,
             config=None,
             product=None,
+            res_tag=None,
             overwrite=False,
     ):
         """
-        Run the QA on the derived products for one target, config and
-        product.
+        Run the QA on the derived products for one target, config,
+        product and resolution (res_tag, None for the native
+        resolution).
         """
 
         stage = 'derived'
@@ -627,21 +729,36 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         indir = self._kh.get_derived_dir_for_target(target=target, changeto=False)
 
-        fname_dict = self._fname_dict(target=target, config=config, product=product)
+        fname_dict = self._fname_dict(
+            target=target, config=config, product=product, res_tag=res_tag)
 
         input_file = fname_dict['derived_cube']
 
         outdir = self._task_qa_stage(
             stage=stage, target=target, config=config, product=product,
-            input_file=input_file, indir=indir)
+            input_file=input_file, indir=indir, res_tag=res_tag)
         if outdir is None:
             return (None)
 
         # Run the QA checks. Each ported plot adds a call to
         # self._run_qa_check here.
 
-        self._record_qa_result(
+        # Beam shape (issue #6). The original package makes this plot
+        # for every 2D derived map; here it is made once per
+        # resolution, from the cube at that resolution, whose beam the
+        # moment maps inherit (QA port deviation, see issue #6).
+
+        self._run_qa_check(
             stage=stage, target=target, config=config, product=product,
-            check='all', status='skipped', reason='no derived QA checks implemented yet')
+            res_tag=res_tag,
+            check='beam_info',
+            function=utilsQAModulePlots.plot_beam_info,
+            function_kwargs={
+                'infile': os.path.abspath(indir) + '/' + input_file,
+                'outfile_root': outdir + 'beam_info',
+                'stage': stage,
+                'res_tag': res_tag,
+                'overwrite': overwrite,
+            })
 
         return (None)
