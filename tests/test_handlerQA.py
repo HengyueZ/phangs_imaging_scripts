@@ -242,6 +242,46 @@ def test_loop_qa_found_input(key_handler):
     assert table.meta["stage"] == "imaging"
 
 
+def test_loop_qa_existing_output_skipped(key_handler):
+    """A second run without overwrite records the checks as skipped, not done."""
+
+    pytest.importorskip("matplotlib")
+
+    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+    os.makedirs(imaging_dir, exist_ok=True)
+    _write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+
+    qa_handler = _qa_handler(key_handler)
+    qa_handler.loop_qa(do_imaging=True)
+
+    results = qa_handler.loop_qa(do_imaging=True)
+    assert [(r["check"], r["status"]) for r in results] == [
+        ("cube_statistics", "skipped"), ("beam_info", "skipped"), ("channel_maps", "skipped")]
+    assert results[0]["reason"].startswith("output exists")
+    assert results[2]["reason"].startswith("output exists")
+
+    # overwrite remakes them
+    results = qa_handler.loop_qa(do_imaging=True, overwrite=True)
+    assert [r["status"] for r in results] == ["done", "skipped", "done"]
+
+
+def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
+    """If save_qa_plot writes nothing, the check is failed, not done."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQA
+
+    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+    os.makedirs(imaging_dir, exist_ok=True)
+    _write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+
+    monkeypatch.setattr(utilsQA, "save_qa_plot", lambda **kwargs: False)
+
+    results = _qa_handler(key_handler).loop_qa(do_imaging=True)
+    assert [(r["check"], r["status"]) for r in results] == [
+        ("cube_statistics", "failed"), ("beam_info", "skipped"), ("channel_maps", "failed")]
+
+
 def test_loop_qa_unreadable_input(key_handler):
     """An input file that cannot be read is recorded as failed, not raised."""
 
@@ -279,11 +319,19 @@ def test_plot_cube_statistics_postprocess(tmp_path):
     # All-NaN channel gives NaN, not an error
     assert np.isnan(table["max"][2])
 
-    # Existing output is kept unless overwrite is set
+    # Existing output is kept, and the check is skipped, unless overwrite is set
+    from phangsPipeline import utilsQA
     mtime = os.path.getmtime(outfile_root + ".ecsv")
-    utilsQACubePlots.plot_cube_statistics(
-        infile=infile, outfile_root=outfile_root, stage="postprocess")
+    with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
+        utilsQACubePlots.plot_cube_statistics(
+            infile=infile, outfile_root=outfile_root, stage="postprocess")
     assert os.path.getmtime(outfile_root + ".ecsv") == mtime
+
+    os.utime(outfile_root + ".ecsv", (mtime - 100, mtime - 100))
+    assert utilsQACubePlots.plot_cube_statistics(
+        infile=infile, outfile_root=outfile_root, stage="postprocess",
+        overwrite=True) == png_file
+    assert os.path.getmtime(outfile_root + ".ecsv") > mtime - 100
 
 
 @pytest.mark.parametrize("shape", [(3, 3), (1, 2, 3, 3)])
@@ -557,10 +605,62 @@ def test_save_qa_plot(tmp_path):
     assert np.array_equal(saved["channels"], channels)
     assert np.array_equal(saved["rms"], rms, equal_nan=True)
 
-    # Existing output is not overwritten by default
+    # save_qa_plot always writes (the existence check is done before
+    # plotting, by check_existing_qa_output), and closes the figure
+    assert plt.get_fignums() == []
     fig, ax = plt.subplots()
-    assert not utilsQA.save_qa_plot(fig=fig, outfile_root=outfile_root,
-                                    table={"channels": channels})
+    assert utilsQA.save_qa_plot(fig=fig, outfile_root=outfile_root,
+                                table={"channels": channels})
+    assert Table.read(outfile_root + ".ecsv").colnames == ["channels"]
+    assert plt.get_fignums() == []
+
+
+def test_save_qa_plot_closes_figure_on_every_path(tmp_path, monkeypatch):
+    """The figure is closed when the table is missing and when saving raises."""
+
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from phangsPipeline import utilsQA
+
+    plt.close("all")
+    fig, ax = plt.subplots()
+    assert not utilsQA.save_qa_plot(fig=fig, outfile_root=str(tmp_path / "x"), table=None)
+    assert plt.get_fignums() == []
+
+    fig, ax = plt.subplots()
+    assert not utilsQA.save_qa_plot(fig=fig, outfile_root=None, table={"a": [1]})
+    assert plt.get_fignums() == []
+
+    fig, ax = plt.subplots()
+
+    def _fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(fig, "savefig", _fail)
+    with pytest.raises(OSError):
+        utilsQA.save_qa_plot(fig=fig, outfile_root=str(tmp_path / "x"), table={"a": [1]})
+    assert plt.get_fignums() == []
+
+
+def test_check_existing_qa_output(tmp_path):
+    """Both files present and no overwrite: skipped; otherwise the file names."""
+
+    from phangsPipeline import utilsQA
+
+    root = str(tmp_path / "plot")
+    assert utilsQA.check_existing_qa_output(outfile_root=None) == (None, None)
+    assert utilsQA.check_existing_qa_output(outfile_root=root) == (root + ".png", root + ".ecsv")
+
+    # Only one of the two files: remade
+    open(root + ".png", "w").close()
+    assert utilsQA.check_existing_qa_output(outfile_root=root) == (root + ".png", root + ".ecsv")
+
+    open(root + ".ecsv", "w").close()
+    with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
+        utilsQA.check_existing_qa_output(outfile_root=root)
+    assert utilsQA.check_existing_qa_output(outfile_root=root, overwrite=True)[0] == root + ".png"
 
 
 def test_plot_channel_maps_closes_figure_on_error(tmp_path):

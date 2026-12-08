@@ -95,16 +95,48 @@ def get_qa_plot_filenames(outfile_root=None):
     return (png_file, table_file)
 
 
+def check_existing_qa_output(outfile_root=None, overwrite=False):
+    """
+    Check for existing output of a QA plot, before the plot function
+    reads its input. This is the only existence check: save_qa_plot
+    always writes.
+
+    Args:
+        outfile_root (str): Full path of the output files, without
+            extension.
+        overwrite (bool, optional): If True, existing output is
+            ignored (and later overwritten). Defaults to False.
+
+    Returns:
+        tuple: (png, table) file names, or (None, None) if
+        outfile_root is None.
+
+    Raises:
+        QACheckSkipped: if both output files exist and overwrite is
+            False, so that the QA handler records the check as
+            skipped ("output exists") rather than done.
+    """
+
+    png_file, table_file = get_qa_plot_filenames(outfile_root=outfile_root)
+    if png_file is None:
+        return (None, None)
+
+    if os.path.isfile(png_file) and os.path.isfile(table_file) and not overwrite:
+        raise QACheckSkipped("output exists: " + png_file + " (use overwrite=True to remake it)")
+
+    return (png_file, table_file)
+
+
 ##############################################################
 # Save plots together with the plotted data
 ##############################################################
 
-def save_qa_plot(fig=None, outfile_root=None, table=None,
-                 dpi=QA_DPI, overwrite=False):
+def save_qa_plot(fig=None, outfile_root=None, table=None, dpi=QA_DPI):
     """
     Save a QA plot to {outfile_root}.png and the plotted data, as an
-    astropy Table, to {outfile_root}.ecsv. Closes the figure
-    afterwards.
+    astropy Table, to {outfile_root}.ecsv, overwriting existing files
+    (check_existing_qa_output is called before the plot is made).
+    Closes the figure on every path, also if saving fails.
 
     Args:
         fig (matplotlib.figure.Figure): The figure to save.
@@ -117,43 +149,44 @@ def save_qa_plot(fig=None, outfile_root=None, table=None,
             floats at full precision.
         dpi (int, optional): Resolution of the PNG. Defaults to
             QA_DPI (200, as in the original package).
-        overwrite (bool, optional): If False and both output files
-            already exist, do nothing. Defaults to False.
 
     Returns:
-        bool: True if the files were written, False otherwise.
+        bool: True if the files were written, False if an argument
+        is missing (logged as an error). Errors while writing are
+        raised.
     """
 
     if fig is None:
         logger.error("Need a figure.")
         return (False)
 
-    if table is None or len(table) == 0:
-        logger.error("Need the plotted data. Every QA plot must save them.")
-        return (False)
-
-    if not isinstance(table, Table):
-        table = Table(table)
-
-    png_file, table_file = get_qa_plot_filenames(outfile_root=outfile_root)
-    if png_file is None:
-        return (False)
-
-    if os.path.isfile(png_file) and os.path.isfile(table_file) and not overwrite:
-        logger.info("Found existing QA plot, not overwriting: " + png_file)
-        return (False)
-
-    outdir = os.path.dirname(png_file)
-    if outdir != '' and not os.path.isdir(outdir):
-        os.makedirs(outdir)
-
-    fig.savefig(png_file, dpi=dpi, bbox_inches='tight')
-    table.write(table_file, format='ascii.ecsv', overwrite=True)
-
-    # Close the figure to free memory when looping over many cubes
-
     import matplotlib.pyplot as plt
-    plt.close(fig)
+
+    # Close the figure on every path, to free memory when looping
+    # over many cubes
+
+    try:
+
+        if table is None or len(table) == 0:
+            logger.error("Need the plotted data. Every QA plot must save them.")
+            return (False)
+
+        if not isinstance(table, Table):
+            table = Table(table)
+
+        png_file, table_file = get_qa_plot_filenames(outfile_root=outfile_root)
+        if png_file is None:
+            return (False)
+
+        outdir = os.path.dirname(png_file)
+        if outdir != '' and not os.path.isdir(outdir):
+            os.makedirs(outdir)
+
+        fig.savefig(png_file, dpi=dpi, bbox_inches='tight')
+        table.write(table_file, format='ascii.ecsv', overwrite=True)
+
+    finally:
+        plt.close(fig)
 
     logger.info("Wrote QA plot: " + png_file)
     logger.info("Wrote QA plot data: " + table_file)

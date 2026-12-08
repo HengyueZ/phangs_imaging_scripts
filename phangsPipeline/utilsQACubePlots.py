@@ -331,10 +331,18 @@ def plot_cube_statistics(
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
         overwrite (bool, optional): If False and the outputs already
-            exist, do nothing. Defaults to False.
+            exist, raise utilsQA.QACheckSkipped (recorded as skipped by
+            the QA handler). Defaults to False.
 
     Returns:
-        str: Name of the PNG file, or None if nothing was made.
+        str: Name of the PNG file, or None if nothing was made
+        (e.g. unknown stage, missing input file, or the outputs could
+        not be saved).
+
+    Raises:
+        utilsQA.QACheckSkipped: if the outputs exist and overwrite is
+            False.
+        ValueError: if the input is not a 3D cube (see open_qa_cube).
 
     Output files:
         {outfile_root}.png
@@ -347,16 +355,13 @@ def plot_cube_statistics(
         logger.error("stage %s not recognised" % stage)
         return (None)
 
-    png_file, table_file = utilsQA.get_qa_plot_filenames(outfile_root=outfile_root)
+    # Check for existing output before reading the cube, which is slow
+    # for large cubes. Raises utilsQA.QACheckSkipped if it exists.
+
+    png_file, table_file = utilsQA.check_existing_qa_output(
+        outfile_root=outfile_root, overwrite=overwrite)
     if png_file is None:
         return (None)
-
-    # Check for existing output before reading the cube, which is slow
-    # for large cubes.
-
-    if os.path.isfile(png_file) and os.path.isfile(table_file) and not overwrite:
-        logger.info("Found existing statistics plot: " + png_file)
-        return (png_file)
 
     stats_dict = compute_cube_statistics(infile=infile)
     if stats_dict is None:
@@ -380,9 +385,10 @@ def plot_cube_statistics(
         fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 
         # Close the figure also if something fails before it is saved
-        # (save_qa_plot closes it after a successful save), so that a
+        # (save_qa_plot closes it once it is called), so that a
         # failing cube does not keep it in memory
 
+        saved = False
         try:
             if stage == 'imaging':
 
@@ -467,11 +473,15 @@ def plot_cube_statistics(
             table.meta['stage'] = stage
             table.meta['infile'] = infile
 
-            utilsQA.save_qa_plot(
-                fig=fig, outfile_root=outfile_root, table=table,
-                dpi=dpi, overwrite=True)
+            saved = utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
         finally:
             plt.close(fig)
+
+    # Nothing was written: the QA handler records this as failed
+
+    if not saved:
+        return (None)
 
     return (png_file)
 
@@ -587,10 +597,18 @@ def plot_channel_maps(
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
         overwrite (bool, optional): If False and the outputs already
-            exist, do nothing. Defaults to False.
+            exist, raise utilsQA.QACheckSkipped (recorded as skipped by
+            the QA handler). Defaults to False.
 
     Returns:
-        str: Name of the PNG file, or None if nothing was made.
+        str: Name of the PNG file, or None if nothing was made
+        (e.g. unknown stage, missing input file, or the outputs could
+        not be saved).
+
+    Raises:
+        utilsQA.QACheckSkipped: if the outputs exist and overwrite is
+            False.
+        ValueError: if the input is not a 3D cube (see open_qa_cube).
 
     Output files:
         {outfile_root}.png
@@ -604,13 +622,13 @@ def plot_channel_maps(
         logger.error("stage %s not recognised" % stage)
         return (None)
 
-    png_file, table_file = utilsQA.get_qa_plot_filenames(outfile_root=outfile_root)
+    # Check for existing output before reading the cube, which is slow
+    # for large cubes. Raises utilsQA.QACheckSkipped if it exists.
+
+    png_file, table_file = utilsQA.check_existing_qa_output(
+        outfile_root=outfile_root, overwrite=overwrite)
     if png_file is None:
         return (None)
-
-    if os.path.isfile(png_file) and os.path.isfile(table_file) and not overwrite:
-        logger.info("Found existing channel map: " + png_file)
-        return (png_file)
 
     if infile is None or not os.path.isfile(infile):
         logger.error("Input file not found: " + str(infile))
@@ -652,9 +670,10 @@ def plot_channel_maps(
         fig = plt.figure(figsize=(3.5 * n_cols, 3.5 * n_rows))
 
         # Close the figure also if something fails before it is saved
-        # (save_qa_plot closes it after a successful save), so that a
+        # (save_qa_plot closes it once it is called), so that a
         # failing cube does not keep it in memory
 
+        saved = False
         try:
             for i, ichan in enumerate(channel_indices):
                 ax = fig.add_subplot(n_rows, n_cols, i + 1, projection=wcs)
@@ -694,11 +713,15 @@ def plot_channel_maps(
             table.meta['infile'] = infile
             table.meta['n_channels'] = n_channels
 
-            utilsQA.save_qa_plot(
-                fig=fig, outfile_root=outfile_root, table=table,
-                dpi=dpi, overwrite=True)
+            saved = utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
         finally:
             plt.close(fig)
+
+    # Nothing was written: the QA handler records this as failed
+
+    if not saved:
+        return (None)
 
     return (png_file)
 
@@ -749,14 +772,18 @@ def plot_beam_info(
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
         overwrite (bool, optional): If False and the outputs already
-            exist, do nothing. Defaults to False.
+            exist, raise utilsQA.QACheckSkipped (recorded as skipped by
+            the QA handler). Defaults to False.
 
     Returns:
-        str: Name of the PNG file, or None if nothing was made.
+        str: Name of the PNG file, or None if nothing was made
+        (e.g. unknown stage, missing input file, or the outputs could
+        not be saved).
 
     Raises:
-        utilsQA.QACheckSkipped: if the header has no valid single beam
-            (the original makes no plot in this case).
+        utilsQA.QACheckSkipped: if the outputs exist and overwrite is
+            False, or if the header has no valid single beam (the
+            original makes no plot in this case).
 
     Output files:
         {outfile_root}.png
@@ -771,13 +798,13 @@ def plot_beam_info(
         logger.error("stage %s not recognised" % stage)
         return (None)
 
-    png_file, table_file = utilsQA.get_qa_plot_filenames(outfile_root=outfile_root)
+    # Check for existing output before reading the cube, which is slow
+    # for large cubes. Raises utilsQA.QACheckSkipped if it exists.
+
+    png_file, table_file = utilsQA.check_existing_qa_output(
+        outfile_root=outfile_root, overwrite=overwrite)
     if png_file is None:
         return (None)
-
-    if os.path.isfile(png_file) and os.path.isfile(table_file) and not overwrite:
-        logger.info("Found existing beam info plot: " + png_file)
-        return (png_file)
 
     beam_info = get_beam_info(infile=infile)
     if beam_info is None:
@@ -804,9 +831,10 @@ def plot_beam_info(
         fig, ax = plt.subplots(figsize=(6, 6))
 
         # Close the figure also if something fails before it is saved
-        # (save_qa_plot closes it after a successful save), so that a
+        # (save_qa_plot closes it once it is called), so that a
         # failing cube does not keep it in memory
 
+        saved = False
         try:
             beam = Ellipse((0.5, 0.5), width=bmin, height=bmaj, angle=-bpa,
                            facecolor='gray', edgecolor='black', linewidth=2,
@@ -862,10 +890,14 @@ def plot_beam_info(
             if stage == 'derived':
                 table.meta['res_tag'] = res_tag
 
-            utilsQA.save_qa_plot(
-                fig=fig, outfile_root=outfile_root, table=table,
-                dpi=dpi, overwrite=True)
+            saved = utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
         finally:
             plt.close(fig)
+
+    # Nothing was written: the QA handler records this as failed
+
+    if not saved:
+        return (None)
 
     return (png_file)
