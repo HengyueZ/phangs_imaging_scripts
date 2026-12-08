@@ -82,6 +82,12 @@ def open_qa_cube(infile=None):
     Raises:
         ValueError: If the primary HDU does not hold a 3D cube with
             at least one channel.
+        OSError: If the file is missing, empty or not a FITS file
+            (raised by astropy). The callers check for a missing file
+            first and return None.
+
+    Errors are raised, not returned, so that the QA handler records
+    them as failed with the reason.
 
     Example:
         with open_qa_cube(infile) as (header, data):
@@ -172,7 +178,12 @@ def compute_cube_statistics(infile=None):
 
     Returns:
         dict: channels, mean, median, std, min, max, each an array of
-        length NAXIS3.
+        length NAXIS3, or None (with an error logged) if infile is
+        None or the file does not exist.
+
+    Raises:
+        ValueError, OSError: from open_qa_cube, if the file is not a
+            readable 3D FITS cube.
     """
 
     if infile is None:
@@ -231,7 +242,14 @@ def get_beam_info(infile=None):
         infile (str): Name of the FITS file.
 
     Returns:
-        dict: bmaj_arcsec, bmin_arcsec, bpa_deg, cdelt1_deg, cdelt2_deg.
+        dict: bmaj_arcsec, bmin_arcsec, bpa_deg, cdelt1_deg, cdelt2_deg,
+        or None (with an error logged) if infile is None or the file
+        does not exist. A header without beam gives 0 (see above); the
+        caller decides whether that means the check is skipped.
+
+    Raises:
+        OSError: if the file exists but is not a readable FITS file
+            (raised by astropy).
     """
 
     if infile is None:
