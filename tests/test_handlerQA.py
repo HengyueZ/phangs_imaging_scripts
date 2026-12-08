@@ -210,7 +210,8 @@ def test_loop_qa_found_input(key_handler):
 
     # The test cube has no beam keywords, so beam_info is skipped, not failed
     assert [(r["check"], r["status"]) for r in results] == [
-        ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done")]
+        ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done"),
+        ("summary", "done")]
     assert results[1]["reason"].startswith("No valid beam information")
 
     outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
@@ -225,6 +226,12 @@ def test_loop_qa_found_input(key_handler):
     assert sorted(table.colnames) == ["channel", "velocity_kms", "vmax", "vmin"]
     assert table.meta["stage"] == "imaging"
 
+    assert os.path.isfile(os.path.join(outdir, "summary.png"))
+    table = Table.read(os.path.join(outdir, "summary.ecsv"))
+    assert table["file"][0] == "testgal_C1_co21.fits"
+    assert table["assoc_imaging"][0] == "testgal_C1_co21.fits"
+    assert table.meta["stage"] == "imaging"
+
 
 def test_loop_qa_unreadable_input(key_handler):
     """An input file that cannot be read is recorded as failed, not raised."""
@@ -235,8 +242,11 @@ def test_loop_qa_unreadable_input(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_postprocess=True)
 
+    # As in the original, the summary of an unreadable file is still made,
+    # with the defaults (N/A and 0)
     assert [(r["check"], r["status"]) for r in results] == [
-        ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed")]
+        ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed"),
+        ("summary", "done")]
 
 
 def test_plot_cube_statistics_postprocess(tmp_path):
@@ -562,4 +572,239 @@ def test_plot_channel_maps_closes_figure_on_error(tmp_path):
     with pytest.raises(Exception):
         utilsQAModulePlots.plot_channel_maps(
             infile=infile, outfile_root=str(tmp_path / "channel_maps"), stage="imaging")
+    assert plt.get_fignums() == []
+
+
+def _write_summary_cube(filename, beam=(1.0e-4, 0.5e-4, 30.0), restfreq=230.538e9, data_obs=True):
+    """Write a small cube with the header keywords shown in the summary."""
+
+    from astropy.io import fits
+
+    hdu = fits.PrimaryHDU(np.zeros((2, 3, 4), dtype=np.float32))
+    hdu.header["BUNIT"] = "K"
+    hdu.header["OBJECT"] = "NGC1097 "
+    hdu.header["TELESCOP"] = "ALMA"
+    if data_obs:
+        hdu.header["DATE-OBS"] = "2019-01-01T00:00:00"
+    if beam is not None:
+        hdu.header["BMAJ"], hdu.header["BMIN"], hdu.header["BPA"] = beam
+    if restfreq is not None:
+        hdu.header["RESTFRQ"] = restfreq
+    hdu.writeto(filename, overwrite=True)
+
+
+def test_get_summary_text_imaging(tmp_path):
+    """Header values and their formats in the imaging summary."""
+
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21.fits")
+    _write_summary_cube(infile)
+
+    info = qamp.get_summary_info(infile=infile, stage="imaging")
+    associated = qamp.find_summary_associated_files(infile=infile, stage="imaging")
+    summary_text, associated_text, shown = qamp.get_summary_text(
+        infile=infile, info=info, associated=associated, stage="imaging")
+
+    assert summary_text == (
+        "Imaging Cube Summary\n\n"
+        "File: gal_C1_co21.fits\n\n"
+        "Object: NGC1097\n"
+        "Telescope: ALMA\n"
+        "Date: 2019-01-01T00:00:00\n\n"
+        "Cube Size: 4 x 3 x 2\n"
+        "Beam: 0.360\" x 0.180\" @ 30.0°\n"
+        "Unit: K\n"
+        "Rest Freq: 230.538 GHz\n")
+    assert associated_text == "Associated Files:\n\nimaging: ✓ gal_C1_co21.fits\n"
+    assert shown["bmin_arcsec"] == pytest.approx(0.18)
+
+
+def test_get_summary_text_postprocess_minor_axis(tmp_path):
+    """Postprocess shows a minor axis of 0, as in the original (issue #15)."""
+
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k.fits")
+    _write_summary_cube(infile)
+
+    info = qamp.get_summary_info(infile=infile, stage="postprocess")
+    assert info["beam_min_arcsec"] == pytest.approx(0.18)
+
+    summary_text, _, shown = qamp.get_summary_text(
+        infile=infile, info=info,
+        associated={"postprocess": infile, "pb": None}, stage="postprocess")
+
+    assert summary_text.startswith("Postprocess Cube Summary\n\n")
+    assert "Beam: 0.360\" x 0.000\" @ 30.0°\n" in summary_text
+    assert shown["bmin_arcsec"] == 0
+
+
+def test_get_summary_text_no_beam_no_restfreq(tmp_path):
+    """Without beam, RESTFRQ and DATE-OBS: beam 0, no rest frequency line, empty date."""
+
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "cube.fits")
+    _write_summary_cube(infile, beam=None, restfreq=None, data_obs=False)
+
+    info = qamp.get_summary_info(infile=infile, stage="imaging")
+    summary_text, _, _ = qamp.get_summary_text(
+        infile=infile, info=info, associated={"imaging": infile}, stage="imaging")
+
+    assert "Beam: 0.000\" x 0.000\" @ 0.0°\n" in summary_text
+    assert "Date: \n\n" in summary_text
+    assert "Rest Freq" not in summary_text
+
+
+def test_get_summary_info_unreadable(tmp_path):
+    """An unreadable file gives the defaults of the original (N/A and 0)."""
+
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "empty.fits")
+    open(infile, "w").close()
+
+    info = qamp.get_summary_info(infile=infile, stage="imaging")
+    assert info == {}
+
+    summary_text, _, shown = qamp.get_summary_text(
+        infile=infile, info=info, associated={"imaging": infile}, stage="imaging")
+    assert "Object: N/A\n" in summary_text
+    assert "Cube Size: 0 x 0 x 0\n" in summary_text
+    assert shown["bunit"] == "N/A"
+
+
+def test_find_summary_associated_files_imaging(tmp_path):
+    """Imaging: name patterns of the original, including the '_image' fallback."""
+
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21.fits")
+    for suffix in ["", "_residual", "_pb"]:
+        open(str(tmp_path / ("gal_C1_co21" + suffix + ".fits")), "w").close()
+
+    associated = qamp.find_summary_associated_files(infile=infile, stage="imaging")
+    assert list(associated) == ["imaging", "residual", "mask", "pb", "model", "psf", "weight"]
+    assert associated["residual"] == str(tmp_path / "gal_C1_co21_residual.fits")
+    assert associated["pb"] == str(tmp_path / "gal_C1_co21_pb.fits")
+    assert associated["mask"] is None
+
+    # Files of a *_image cube are also looked for without '_image'
+    infile2 = str(tmp_path / "gal_C1_co21_image.fits")
+    associated = qamp.find_summary_associated_files(infile=infile2, stage="imaging")
+    assert associated["residual"] == str(tmp_path / "gal_C1_co21_residual.fits")
+
+
+def test_find_summary_associated_files_postprocess(tmp_path):
+    """Postprocess: the pipeline's _trimmed_pb file is not found, as in the original (issue #15)."""
+
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k.fits")
+    open(str(tmp_path / "gal_C1_co21_trimmed_pb.fits"), "w").close()
+
+    associated = qamp.find_summary_associated_files(infile=infile, stage="postprocess")
+    assert associated == {"postprocess": infile, "pb": None}
+
+    # The original's first pattern, <cube>_pb.fits, is found
+    open(str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k_pb.fits"), "w").close()
+    associated = qamp.find_summary_associated_files(infile=infile, stage="postprocess")
+    assert associated["pb"] == str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k_pb.fits")
+
+
+def test_find_summary_associated_files_postprocess_both_pb(tmp_path):
+    """Postprocess: if both pb patterns exist, the second one is listed, as in the original."""
+
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21_pbcorr_trimmed.fits")
+    first = str(tmp_path / "gal_C1_co21_pbcorr_trimmed_pb.fits")
+    # The second pattern removes "_pbcorr" and "_trimm" (leaving "co21ed")
+    second = str(tmp_path / "gal_C1_co21ed_pb.fits")
+    open(first, "w").close()
+    open(second, "w").close()
+
+    associated = qamp.find_summary_associated_files(infile=infile, stage="postprocess")
+    assert associated["pb"] == second
+
+
+@pytest.mark.parametrize("stage", ["imaging", "postprocess"])
+def test_plot_summary(tmp_path, stage):
+    """The summary PNG and ECSV are written with the values shown."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21.fits")
+    _write_summary_cube(infile)
+    open(str(tmp_path / "gal_C1_co21_residual.fits"), "w").close()
+    outfile_root = str(tmp_path / "qa" / "summary")
+
+    png_file = qamp.plot_summary(infile=infile, outfile_root=outfile_root, stage=stage)
+
+    assert png_file == outfile_root + ".png"
+    assert os.path.isfile(png_file)
+    table = Table.read(outfile_root + ".ecsv")
+    assert len(table) == 1
+    assert table["object"][0] == "NGC1097"
+    assert (table["nx"][0], table["ny"][0], table["nchan"][0]) == (4, 3, 2)
+    assert table["bmaj_arcsec"][0] == pytest.approx(0.36)
+    assert table["restfreq_ghz"][0] == pytest.approx(230.538)
+    assert table.meta["stage"] == stage
+    assert table.meta["infile"] == infile
+
+    if stage == "imaging":
+        assert table["bmin_arcsec"][0] == pytest.approx(0.18)
+        assert table["assoc_residual"][0] == "gal_C1_co21_residual.fits"
+        assert "assoc_mask" in table.colnames
+    else:
+        assert table["bmin_arcsec"][0] == 0
+        assert table["assoc_postprocess"][0] == "gal_C1_co21.fits"
+        assert sorted(c for c in table.colnames if c.startswith("assoc_")) == [
+            "assoc_pb", "assoc_postprocess"]
+
+
+def test_plot_summary_existing_output_not_remade(tmp_path):
+    """With overwrite=False, existing outputs are kept and the PNG name is returned.
+
+    Current behaviour, shared with the other plots; issue #17 (F2) changes
+    it to a skipped check.
+    """
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21.fits")
+    _write_summary_cube(infile)
+    outfile_root = str(tmp_path / "summary")
+
+    png_file = qamp.plot_summary(infile=infile, outfile_root=outfile_root, stage="imaging")
+    os.utime(png_file, (0, 0))
+    os.utime(outfile_root + ".ecsv", (0, 0))
+
+    assert qamp.plot_summary(infile=infile, outfile_root=outfile_root, stage="imaging") == png_file
+    assert os.path.getmtime(png_file) == 0
+    assert os.path.getmtime(outfile_root + ".ecsv") == 0
+
+
+def test_plot_summary_closes_figure_on_error(tmp_path, monkeypatch):
+    """If saving fails, the exception is raised and the figure is closed."""
+
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from phangsPipeline import utilsQA
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "cube.fits")
+    _write_summary_cube(infile)
+
+    def _fail(**kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(utilsQA, "save_qa_plot", _fail)
+
+    plt.close("all")
+    with pytest.raises(OSError):
+        qamp.plot_summary(infile=infile, outfile_root=str(tmp_path / "summary"), stage="imaging")
     assert plt.get_fignums() == []

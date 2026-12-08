@@ -30,6 +30,7 @@ Example:
 import contextlib
 import logging
 import os
+import re
 import warnings
 
 import numpy as np
@@ -860,6 +861,378 @@ def plot_beam_info(
             table.meta['infile'] = infile
             if stage == 'derived':
                 table.meta['res_tag'] = res_tag
+
+            utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table,
+                dpi=dpi, overwrite=True)
+        finally:
+            plt.close(fig)
+
+    return (png_file)
+
+
+def get_summary_info(infile=None, stage=None):
+    """
+    Header values shown in the cube summary.
+
+    Ported from extract_cube_info in Daizhong Liu's
+    modules/imaging/imaging_utils.py and
+    modules/postprocess/postprocess_utils.py (the fields used by the
+    summary). The beam comes from get_beam_info (issue #6), which
+    reads the same keywords with the same conversion. Only the header
+    is read (the original also reads the whole data cube, about 28 GB
+    for the NGC 1097 imaging cube); the values are the same.
+
+    As in the original, a file that cannot be read gives an empty
+    dict, so the summary shows the defaults (N/A and 0) instead of
+    failing. A primary HDU without data (NAXIS = 0) is treated the
+    same way (QA port deviation: the original then reads the first
+    extension with data, which pipeline cubes do not have).
+
+    Args:
+        infile (str): Name of the FITS cube.
+        stage (str): 'imaging' or 'postprocess'. Not used for the
+            values (the stage-dependent minor axis is applied in
+            get_summary_text); kept so that all the summary helpers
+            take the same arguments.
+
+    Returns:
+        dict: object, telename, date, nx, ny, nchan, beam_maj_arcsec,
+        beam_min_arcsec, beam_pa_deg, bunit and restfreq (Hz), with
+        the keys of the original, or an empty dict.
+    """
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            header = fits.getheader(infile)
+    except Exception as e:
+        logger.warning("Could not read the header of " + str(infile) + ": " + str(e))
+        return ({})
+
+    if header.get('NAXIS', 0) == 0:
+        logger.warning("No data in the primary HDU of " + str(infile))
+        return ({})
+
+    beam_info = get_beam_info(infile=infile)
+
+    info = {
+        'nx': header.get('NAXIS1', 0),
+        'ny': header.get('NAXIS2', 0),
+        'nchan': header.get('NAXIS3', 0),
+        'bunit': header.get('BUNIT', '').strip(),
+        'object': header.get('OBJECT', '').strip(),
+        'date': header.get('DATE-OBS', '').strip(),
+        'telename': header.get('TELESCOP', '').strip(),
+        'restfreq': header.get('RESTFRQ', 0.0),
+        'beam_maj_arcsec': beam_info['bmaj_arcsec'],
+        'beam_min_arcsec': beam_info['bmin_arcsec'],
+        'beam_pa_deg': beam_info['bpa_deg'],
+    }
+
+    return (info)
+
+
+def find_summary_associated_files(infile=None, stage=None):
+    """
+    Files listed in the "Associated Files" box of the cube summary.
+
+    Ported from find_associated_files in Daizhong Liu's
+    modules/imaging/imaging_utils.py (stage = 'imaging') and
+    modules/postprocess/postprocess_utils.py (stage = 'postprocess'),
+    with the same name patterns in the same order.
+
+    Notes kept from the original (QA port, issue #14; not changed,
+    fixed in issue #15):
+        - postprocess: the patterns are <cube>_pb.fits and the cube
+          name with '_pbcorr' and '_trimm' removed plus '_pb.fits'.
+          handlerPostprocess writes {t}_{c}_{p}_trimmed_pb.fits, so
+          the pb file is never found.
+        - postprocess: both patterns are checked without stopping at
+          the first match, so if both files exist the second one is
+          listed, as in the original.
+
+    Cleanup candidate (issue #14): QAHandler._fname_dict already knows
+    the pipeline file names (imaging_residual, imaging_mask,
+    imaging_pb, postprocess_pb).
+
+    Args:
+        infile (str): Name of the FITS cube.
+        stage (str): 'imaging' or 'postprocess'.
+
+    Returns:
+        dict: key -> file name or None, in the order of the original:
+        imaging, residual, mask, pb, model, psf, weight (imaging) or
+        postprocess, pb (postprocess). The first entry is the cube.
+    """
+
+    file_root = re.sub(r'(\.fits|\.fits\.gz)$', r'', infile)
+
+    if stage == 'imaging':
+
+        associated = {
+            'imaging': infile,
+            'residual': None,
+            'mask': None,
+            'pb': None,
+            'model': None,
+            'psf': None,
+            'weight': None,
+        }
+
+        keys = ['residual', 'mask', 'pb', 'model', 'psf', 'weight']
+
+        for key in keys:
+            this_file = file_root + '_' + key + '.fits'
+            if os.path.isfile(this_file):
+                associated[key] = this_file
+
+        if file_root.endswith('_image'):
+            file_root2 = re.sub(r'_image$', r'', file_root)
+            for key in keys:
+                this_file = file_root2 + '_' + key + '.fits'
+                if associated[key] is None and os.path.isfile(this_file):
+                    associated[key] = this_file
+
+        return (associated)
+
+    associated = {
+        'postprocess': infile,
+        'pb': None,
+    }
+
+    candidates = [
+        file_root + '_pb.fits',
+        file_root.replace('_pbcorr', '').replace('_trimm', '') + '_pb.fits',
+    ]
+
+    for this_file in candidates:
+        if os.path.isfile(this_file):
+            associated['pb'] = this_file
+
+    return (associated)
+
+
+def get_summary_text(infile=None, info=None, associated=None, stage=None):
+    """
+    Text of the header box and of the associated-files box of the
+    cube summary.
+
+    Ported from plot_imaging_summary in Daizhong Liu's
+    modules/imaging/imaging_plots.py (stage = 'imaging') and
+    plot_postprocess_summary in modules/postprocess/postprocess_plots.py
+    (stage = 'postprocess'), with the same formats.
+
+    Notes kept from the original (QA port, issue #14; not changed,
+    fixed in issue #15):
+        - postprocess: the minor axis is read with the key
+          'beam_minor_arcsec', which extract_cube_info does not set,
+          so it is always shown as 0.
+        - Only files that were found are listed, so the missing-file
+          mark is never shown.
+
+    As in the original, the rest frequency is shown only if it is
+    greater than 0.
+
+    Args:
+        infile (str): Name of the FITS cube.
+        info (dict): Output of get_summary_info.
+        associated (dict): Output of find_summary_associated_files.
+        stage (str): 'imaging' or 'postprocess'.
+
+    Returns:
+        tuple: (summary_text, associated_text, shown), where shown is
+        a dict of the values in the header box (bmin_arcsec is the
+        value shown, 0 for postprocess).
+    """
+
+    if stage == 'imaging':
+        title = 'Imaging Cube Summary'
+        bmin_key = 'beam_min_arcsec'
+    else:
+        title = 'Postprocess Cube Summary'
+        bmin_key = 'beam_minor_arcsec'
+
+    shown = {
+        'object': info.get('object', 'N/A'),
+        'telescope': info.get('telename', 'N/A'),
+        'date': info.get('date', 'N/A'),
+        'nx': info.get('nx', 0),
+        'ny': info.get('ny', 0),
+        'nchan': info.get('nchan', 0),
+        'bmaj_arcsec': info.get('beam_maj_arcsec', 0),
+        'bmin_arcsec': info.get(bmin_key, 0),
+        'bpa_deg': info.get('beam_pa_deg', 0),
+        'bunit': info.get('bunit', 'N/A'),
+        'restfreq': info.get('restfreq', 0),
+    }
+
+    summary_text = title + '\n\n'
+    summary_text += 'File: %s\n\n' % os.path.basename(infile)
+    summary_text += 'Object: %s\n' % shown['object']
+    summary_text += 'Telescope: %s\n' % shown['telescope']
+    summary_text += 'Date: %s\n\n' % shown['date']
+    summary_text += 'Cube Size: %d x %d x %d\n' % (
+        shown['nx'], shown['ny'], shown['nchan'])
+    summary_text += 'Beam: %.3f" x %.3f" @ %.1f°\n' % (
+        shown['bmaj_arcsec'], shown['bmin_arcsec'], shown['bpa_deg'])
+    summary_text += 'Unit: %s\n' % shown['bunit']
+
+    if shown['restfreq'] > 0:
+        summary_text += 'Rest Freq: %.3f GHz\n' % (shown['restfreq'] / 1e9)
+
+    associated_text = 'Associated Files:\n\n'
+    for key, val in associated.items():
+        if val is not None:
+            status = '✓' if os.path.isfile(val) else '✗'
+            associated_text += '%s: %s %s\n' % (key, status, os.path.basename(val) if val else 'N/A')
+
+    return (summary_text, associated_text, shown)
+
+
+def plot_summary(
+        infile=None,
+        outfile_root=None,
+        stage=None,
+        dpi=utilsQA.QA_DPI,
+        overwrite=False,
+):
+    """
+    Plot a text-only summary of a cube: header values and the
+    associated files found next to it.
+
+    Ported from plot_imaging_summary in Daizhong Liu's
+    modules/imaging/imaging_plots.py (stage = 'imaging') and
+    plot_postprocess_summary in modules/postprocess/postprocess_plots.py
+    (stage = 'postprocess'). The two differ in the title, the panel
+    layout, the fixed text and the minor axis (see get_summary_text).
+
+    Notes kept from the original (QA port, issue #14; not changed):
+        - The postprocess minor axis is always 0, the postprocess pb
+          file is never found and missing files are never listed
+          (issue #15).
+        - The fixed text panels carry no information.
+        - A cube with per-channel beams shows a beam of 0 (issue #8).
+
+    Args:
+        infile (str): Name of the FITS cube.
+        outfile_root (str): Full path of the output files, without
+            extension (e.g. {outdir}/summary).
+        stage (str): 'imaging' or 'postprocess'.
+        dpi (int, optional): Resolution of the PNG. Defaults to
+            utilsQA.QA_DPI (200, as in the original package).
+        overwrite (bool, optional): If False and the outputs already
+            exist, do nothing. Defaults to False.
+
+    Returns:
+        str: Name of the PNG file, or None if nothing was made.
+
+    Output files:
+        {outfile_root}.png
+        {outfile_root}.ecsv, an astropy Table with one row and the
+        values shown: file, object, telescope, date, nx, ny, nchan,
+        bmaj_arcsec, bmin_arcsec (as shown, 0 for postprocess),
+        bpa_deg, bunit, restfreq_ghz (shown only if > 0), and one
+        column assoc_<key> per associated-file key with the file name
+        listed in the box ('' if not listed). The stage and input
+        file are stored in the table metadata.
+    """
+
+    if stage not in QA_MODULE_STAGES:
+        logger.error("stage %s not recognised" % stage)
+        return (None)
+
+    png_file, table_file = utilsQA.get_qa_plot_filenames(outfile_root=outfile_root)
+    if png_file is None:
+        return (None)
+
+    if os.path.isfile(png_file) and os.path.isfile(table_file) and not overwrite:
+        logger.info("Found existing summary plot: " + png_file)
+        return (png_file)
+
+    if infile is None or not os.path.isfile(infile):
+        logger.error("Input file not found: " + str(infile))
+        return (None)
+
+    info = get_summary_info(infile=infile, stage=stage)
+    associated = find_summary_associated_files(infile=infile, stage=stage)
+
+    summary_text, associated_text, shown = get_summary_text(
+        infile=infile, info=info, associated=associated, stage=stage)
+
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    # Use the matplotlib settings of the original package for this
+    # plot only
+
+    with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
+
+        fig = plt.figure(figsize=(14, 10))
+
+        # Close the figure also if something fails before it is saved
+        # (save_qa_plot closes it after a successful save), so that a
+        # failing cube does not keep it in memory
+
+        try:
+            gs = fig.add_gridspec(3, 3, hspace=0.3, wspace=0.3)
+
+            ax1 = fig.add_subplot(gs[0, :])
+            ax1.axis('off')
+            ax1.text(0.05, 0.95, summary_text, transform=ax1.transAxes, fontsize=11,
+                     verticalalignment='top', fontfamily='monospace',
+                     bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.3))
+
+            if stage == 'imaging':
+                ax2 = fig.add_subplot(gs[1, 0])
+            else:
+                ax2 = fig.add_subplot(gs[1, :])
+            ax2.axis('off')
+            ax2.text(0.05, 0.95, associated_text, transform=ax2.transAxes, fontsize=9,
+                     verticalalignment='top', fontfamily='monospace',
+                     bbox=dict(boxstyle='round', facecolor='lightyellow', alpha=0.3))
+
+            if stage == 'imaging':
+
+                ax3 = fig.add_subplot(gs[1, 1:])
+                ax3.axis('off')
+                ax3.text(0.5, 0.5, 'Channel maps and statistics\nwill be generated separately',
+                         ha='center', va='center', fontsize=12)
+
+                ax4 = fig.add_subplot(gs[2, :])
+                ax4.axis('off')
+                ax4.text(0.5, 0.7, 'PHANGS ALMA QA - Imaging Quality Assessment',
+                         ha='center', va='center', fontsize=14, fontweight='bold')
+                ax4.text(0.5, 0.3, 'Run complete QA analysis for detailed diagnostics',
+                         ha='center', va='center', fontsize=11)
+
+            else:
+
+                ax3 = fig.add_subplot(gs[2, :])
+                ax3.axis('off')
+                ax3.text(0.5, 0.7, 'PHANGS ALMA QA - Postprocess Quality Assessment',
+                         ha='center', va='center', fontsize=14, fontweight='bold')
+
+            columns = {
+                'file': [os.path.basename(infile)],
+                'object': [shown['object']],
+                'telescope': [shown['telescope']],
+                'date': [shown['date']],
+                'nx': [shown['nx']],
+                'ny': [shown['ny']],
+                'nchan': [shown['nchan']],
+                'bmaj_arcsec': [float(shown['bmaj_arcsec'])],
+                'bmin_arcsec': [float(shown['bmin_arcsec'])],
+                'bpa_deg': [float(shown['bpa_deg'])],
+                'bunit': [shown['bunit']],
+                'restfreq_ghz': [shown['restfreq'] / 1e9],
+            }
+            for key, val in associated.items():
+                columns['assoc_' + key] = [os.path.basename(val) if val is not None else '']
+
+            table = Table(columns)
+            table.meta['stage'] = stage
+            table.meta['infile'] = infile
 
             utilsQA.save_qa_plot(
                 fig=fig, outfile_root=outfile_root, table=table,
