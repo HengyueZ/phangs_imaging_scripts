@@ -57,3 +57,11 @@ DerivedHandler
 .. autoclass:: phangsPipeline.DerivedHandler
     :members:
     :undoc-members:
+
+=========
+QAHandler
+=========
+
+.. autoclass:: phangsPipeline.QAHandler
+    :members:
+    :undoc-members:
