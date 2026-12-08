@@ -2,9 +2,10 @@ import importlib.util
 import logging
 import os
 
-import numpy as np
 import pytest
 from astropy.table import Table
+
+from .qa_test_utils import write_test_cube
 
 # Load the key writer directly, since importing the phangsPipelineTests package
 # pulls in the full (slow, side-effectful) legacy test suite
@@ -185,34 +186,6 @@ def test_loop_qa_twice_resets_results(key_handler):
     assert qa_handler.get_results() == second
 
 
-def _write_test_cube(filename, beam=None):
-    """Write a small 3D cube (3 channels) with a NaN pixel and an all-NaN channel.
-
-    beam: optional (bmaj_deg, bmin_deg, bpa_deg) written to the header, with
-    a 0.1 arcsec pixel size.
-    """
-
-    from astropy.io import fits
-
-    data = np.arange(3 * 4 * 5, dtype=np.float32).reshape(3, 4, 5)
-    data[0, 0, 0] = np.nan
-    data[2] = np.nan
-    hdu = fits.PrimaryHDU(data)
-    # RA/Dec/velocity WCS like the pipeline cubes (needed by the channel maps)
-    for key, value in [("CTYPE1", "RA---SIN"), ("CRVAL1", 180.0), ("CDELT1", -1e-4), ("CRPIX1", 3.0),
-                       ("CTYPE2", "DEC--SIN"), ("CRVAL2", -30.0), ("CDELT2", 1e-4), ("CRPIX2", 2.0),
-                       ("CTYPE3", "VRAD"), ("CRVAL3", 1.0e6), ("CDELT3", -2500.0), ("CRPIX3", 1.0),
-                       ("CUNIT3", "m/s")]:
-        hdu.header[key] = value
-    if beam is not None:
-        hdu.header["BMAJ"], hdu.header["BMIN"], hdu.header["BPA"] = beam
-        hdu.header["CDELT1"] = -0.1 / 3600.0
-        hdu.header["CDELT2"] = 0.1 / 3600.0
-    hdu.writeto(filename, overwrite=True)
-
-    return data
-
-
 def test_loop_qa_found_input(key_handler):
     """With the main cube present, the checks run and write to the qa directory."""
 
@@ -220,7 +193,7 @@ def test_loop_qa_found_input(key_handler):
 
     imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
     os.makedirs(imaging_dir, exist_ok=True)
-    _write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
 
     results = _qa_handler(key_handler).loop_qa(do_imaging=True)
 
@@ -249,7 +222,7 @@ def test_loop_qa_existing_output_skipped(key_handler):
 
     imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
     os.makedirs(imaging_dir, exist_ok=True)
-    _write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
 
     qa_handler = _qa_handler(key_handler)
     qa_handler.loop_qa(do_imaging=True)
@@ -273,7 +246,7 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
 
     imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
     os.makedirs(imaging_dir, exist_ok=True)
-    _write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
 
     monkeypatch.setattr(utilsQA, "save_qa_plot", lambda **kwargs: False)
 
@@ -295,123 +268,6 @@ def test_loop_qa_unreadable_input(key_handler):
         ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed")]
 
 
-def test_plot_cube_statistics_postprocess(tmp_path):
-    """Per-channel stats match numpy on the finite pixels; postprocess saves 4 columns."""
-
-    pytest.importorskip("matplotlib")
-    from phangsPipeline import utilsQACubePlots
-
-    infile = str(tmp_path / "cube.fits")
-    data = _write_test_cube(infile)
-    outfile_root = str(tmp_path / "qa" / "cube_statistics")
-
-    png_file = utilsQACubePlots.plot_cube_statistics(
-        infile=infile, outfile_root=outfile_root, stage="postprocess")
-
-    assert png_file == outfile_root + ".png"
-    table = Table.read(outfile_root + ".ecsv")
-    assert sorted(table.colnames) == ["channels", "max", "mean", "std"]
-    np.testing.assert_array_equal(table["channels"], [0, 1, 2])
-    plane = data[0][np.isfinite(data[0])]
-    # Exact equality: ECSV writes floats at full precision
-    assert table["mean"][0] == float(np.nanmean(plane))
-    assert table["std"][1] == float(np.nanstd(data[1]))
-    # All-NaN channel gives NaN, not an error
-    assert np.isnan(table["max"][2])
-
-    # Existing output is kept, and the check is skipped, unless overwrite is set
-    from phangsPipeline import utilsQA
-    mtime = os.path.getmtime(outfile_root + ".ecsv")
-    with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
-        utilsQACubePlots.plot_cube_statistics(
-            infile=infile, outfile_root=outfile_root, stage="postprocess")
-    assert os.path.getmtime(outfile_root + ".ecsv") == mtime
-
-    os.utime(outfile_root + ".ecsv", (mtime - 100, mtime - 100))
-    assert utilsQACubePlots.plot_cube_statistics(
-        infile=infile, outfile_root=outfile_root, stage="postprocess",
-        overwrite=True) == png_file
-    assert os.path.getmtime(outfile_root + ".ecsv") > mtime - 100
-
-
-@pytest.mark.parametrize("shape", [(3, 3), (1, 2, 3, 3)])
-def test_open_qa_cube_rejects_non_3d(tmp_path, shape):
-    """A 2D or 4D input raises, so the handler records the check as failed."""
-
-    from astropy.io import fits
-    from phangsPipeline import utilsQACubePlots
-
-    infile = str(tmp_path / "notcube.fits")
-    fits.PrimaryHDU(np.zeros(shape, dtype=np.float32)).writeto(infile)
-
-    with pytest.raises(ValueError):
-        with utilsQACubePlots.open_qa_cube(infile=infile):
-            pass
-
-
-def test_get_channel_map_indices():
-    """Channel selection reproduces the original, including the missing last channels (#11)."""
-
-    from phangsPipeline import utilsQACubePlots
-
-    # 236 channels: step 14, last panel is channel 210
-    indices = utilsQACubePlots.get_channel_map_indices(nchan=236, n_channels=16)
-    assert indices == list(range(0, 211, 14))
-    # 31 channels: step 1, only channels 0-15
-    assert utilsQACubePlots.get_channel_map_indices(nchan=31) == list(range(16))
-    # Fewer channels than panels: all of them
-    assert utilsQACubePlots.get_channel_map_indices(nchan=3) == [0, 1, 2]
-    # No panels requested: error, not a division by zero
-    with pytest.raises(ValueError):
-        utilsQACubePlots.get_channel_map_indices(nchan=3, n_channels=0)
-
-
-def test_get_channel_map_velocity():
-    """Panel velocities reproduce the original arithmetic for each stage (#11)."""
-
-    from astropy.io import fits
-    from phangsPipeline import utilsQACubePlots
-
-    # Spectral axis of the NGC 1097 cubes. Expected values for channel
-    # 14 as shown by Daizhong's plots (imaging 35.6 km/s, postprocess
-    # 1533.6 km/s); the postprocess value is the one in the validated
-    # NGC 1097 table.
-    header = fits.Header({"CRVAL3": 1569155.544935, "CDELT3": -2540.612880026})
-
-    for crpix3 in [1.0, 10.0]:
-        # CRPIX3 is ignored, as in the original (#11). The fix changes this.
-        header["CRPIX3"] = crpix3
-        vel = utilsQACubePlots.get_channel_map_velocity(header=header, ichan=14, stage="imaging")
-        assert vel == pytest.approx(35.568580320364, rel=1e-12)
-        vel = utilsQACubePlots.get_channel_map_velocity(header=header, ichan=14, stage="postprocess")
-        assert vel == pytest.approx(1533.5869646146357, rel=1e-12)
-
-
-def test_plot_channel_maps(tmp_path):
-    """One table row per panel; an all-NaN channel still gives a plot."""
-
-    pytest.importorskip("matplotlib")
-    from phangsPipeline import utilsQACubePlots
-
-    infile = str(tmp_path / "cube.fits")
-    data = _write_test_cube(infile)
-    outfile_root = str(tmp_path / "qa" / "channel_maps")
-
-    png_file = utilsQACubePlots.plot_channel_maps(
-        infile=infile, outfile_root=outfile_root, stage="postprocess")
-
-    assert png_file == outfile_root + ".png"
-    assert os.path.isfile(png_file)
-    table = Table.read(outfile_root + ".ecsv")
-    assert sorted(table.colnames) == ["channel", "velocity_kms", "vmax", "vmin"]
-    np.testing.assert_array_equal(table["channel"], [0, 1, 2])
-    assert table["vmin"][1] == float(np.nanpercentile(data[1], 5))
-    assert table["vmax"][1] == float(np.nanpercentile(data[1], 95))
-    assert np.isnan(table["vmin"][2])
-    assert table.meta["stage"] == "postprocess"
-    assert table.meta["n_channels"] == 16
-
-
 def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
     """Derived QA runs at the native and each angular and physical resolution, in order."""
 
@@ -427,7 +283,7 @@ def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
     bmaj = 0.5 / 3600.0
     for name in ["testgal_C1_co21.fits", "testgal_C1_co21_0p5as.fits",
                  "testgal_C1_co21_150pc.fits"]:
-        _write_test_cube(os.path.join(derived_dir, name), beam=(bmaj, bmaj, 0.0))
+        write_test_cube(os.path.join(derived_dir, name), beam=(bmaj, bmaj, 0.0))
 
     results = _qa_handler(key_handler).loop_qa(do_derived=True)
 
@@ -446,94 +302,6 @@ def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
         assert table.meta["stage"] == "derived"
         assert table.meta["res_tag"] == res_tag
         assert "beam_area_pix" not in table.colnames
-
-
-def test_plot_beam_info_imaging(tmp_path):
-    """Beam values and the imaging-only beam area match the original arithmetic."""
-
-    pytest.importorskip("matplotlib")
-    from phangsPipeline import utilsQACubePlots
-
-    infile = str(tmp_path / "cube.fits")
-    bmaj, bmin, bpa = 0.4 / 3600.0, 0.3 / 3600.0, 30.0
-    _write_test_cube(infile, beam=(bmaj, bmin, bpa))
-    outfile_root = str(tmp_path / "qa" / "beam_info")
-
-    # Compare with the values as stored in the header (FITS cards are text)
-    from astropy.io import fits
-    header = fits.getheader(infile)
-    bmaj, bmin, bpa = header["BMAJ"], header["BMIN"], header["BPA"]
-    cdelt1, cdelt2 = header["CDELT1"], header["CDELT2"]
-
-    png_file = utilsQACubePlots.plot_beam_info(
-        infile=infile, outfile_root=outfile_root, stage="imaging")
-
-    assert png_file == outfile_root + ".png"
-    assert os.path.isfile(png_file)
-    table = Table.read(outfile_root + ".ecsv")
-    assert len(table) == 1
-    assert table["bmaj_arcsec"][0] == bmaj * 3600.0
-    assert table["bmin_arcsec"][0] == bmin * 3600.0
-    assert table["bpa_deg"][0] == bpa
-    beam_area = np.pi * (bmaj * 3600.0) * (bmin * 3600.0) / (4 * np.log(2))
-    assert table["beam_area_pix"][0] == beam_area / (abs(cdelt1 * 3600) * abs(cdelt2 * 3600))
-    assert table.meta["stage"] == "imaging"
-
-
-def test_plot_beam_info_postprocess_and_no_beam(tmp_path):
-    """Postprocess saves no beam area; a header without a beam raises QACheckSkipped."""
-
-    pytest.importorskip("matplotlib")
-    from phangsPipeline import utilsQA, utilsQACubePlots
-
-    infile = str(tmp_path / "cube.fits")
-    _write_test_cube(infile, beam=(0.32 / 3600.0, 0.32 / 3600.0, 0.0))
-    outfile_root = str(tmp_path / "qa" / "beam_info")
-    utilsQACubePlots.plot_beam_info(
-        infile=infile, outfile_root=outfile_root, stage="postprocess")
-    table = Table.read(outfile_root + ".ecsv")
-    assert sorted(table.colnames) == ["bmaj_arcsec", "bmin_arcsec", "bpa_deg"]
-
-    nobeam = str(tmp_path / "nobeam.fits")
-    _write_test_cube(nobeam)
-    with pytest.raises(utilsQA.QACheckSkipped):
-        utilsQACubePlots.plot_beam_info(
-            infile=nobeam, outfile_root=str(tmp_path / "qa2" / "beam_info"),
-            stage="postprocess")
-    assert not os.path.exists(tmp_path / "qa2" / "beam_info.png")
-
-
-def test_compute_beam_area_pix_without_cdelt():
-    """Without CDELT the area is inf, as in the original (kept, #7)."""
-
-    from phangsPipeline import utilsQACubePlots
-
-    with np.errstate(divide="ignore"):
-        area = utilsQACubePlots.compute_beam_area_pix(
-            bmaj_arcsec=0.32, bmin_arcsec=0.32, cdelt1_deg=0.0, cdelt2_deg=0.0)
-    assert np.isinf(area)
-
-
-def test_plot_beam_info_closes_figure_on_error(tmp_path, monkeypatch):
-    """If saving fails, the error is raised and the figure is closed."""
-
-    pytest.importorskip("matplotlib")
-    import matplotlib.pyplot as plt
-    from phangsPipeline import utilsQA, utilsQACubePlots
-
-    def _failing_save(**kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(utilsQA, "save_qa_plot", _failing_save)
-
-    infile = str(tmp_path / "cube.fits")
-    _write_test_cube(infile, beam=(0.32 / 3600.0, 0.32 / 3600.0, 0.0))
-
-    plt.close("all")
-    with pytest.raises(OSError):
-        utilsQACubePlots.plot_beam_info(
-            infile=infile, outfile_root=str(tmp_path / "qa" / "beam_info"), stage="postprocess")
-    assert plt.get_fignums() == []
 
 
 def test_loop_qa_without_qa_root(key_handler_no_qa):
@@ -579,103 +347,3 @@ def test_run_qa_check_skipped(key_handler, caplog):
 
     results = qa_handler.get_results()
     assert [(r["status"], r["reason"]) for r in results] == [("skipped", "does not apply")]
-
-
-def test_save_qa_plot(tmp_path):
-    """save_qa_plot writes the PNG and the plotted data (ECSV table) together."""
-
-    matplotlib = pytest.importorskip("matplotlib")
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    from phangsPipeline import utilsQA
-
-    channels = np.arange(5)
-    rms = np.array([1.0, 2.0, np.nan, 4.0, 5.0])
-
-    fig, ax = plt.subplots()
-    ax.plot(channels, rms)
-
-    outfile_root = str(tmp_path / "qa" / "cube_statistics")
-    assert utilsQA.save_qa_plot(fig=fig, outfile_root=outfile_root,
-                                table={"channels": channels, "rms": rms})
-
-    assert os.path.isfile(outfile_root + ".png")
-    saved = Table.read(outfile_root + ".ecsv")
-    assert np.array_equal(saved["channels"], channels)
-    assert np.array_equal(saved["rms"], rms, equal_nan=True)
-
-    # save_qa_plot always writes (the existence check is done before
-    # plotting, by check_existing_qa_output), and closes the figure
-    assert plt.get_fignums() == []
-    fig, ax = plt.subplots()
-    assert utilsQA.save_qa_plot(fig=fig, outfile_root=outfile_root,
-                                table={"channels": channels})
-    assert Table.read(outfile_root + ".ecsv").colnames == ["channels"]
-    assert plt.get_fignums() == []
-
-
-def test_save_qa_plot_closes_figure_on_every_path(tmp_path, monkeypatch):
-    """The figure is closed when the table is missing and when saving raises."""
-
-    matplotlib = pytest.importorskip("matplotlib")
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    from phangsPipeline import utilsQA
-
-    plt.close("all")
-    fig, ax = plt.subplots()
-    assert not utilsQA.save_qa_plot(fig=fig, outfile_root=str(tmp_path / "x"), table=None)
-    assert plt.get_fignums() == []
-
-    fig, ax = plt.subplots()
-    assert not utilsQA.save_qa_plot(fig=fig, outfile_root=None, table={"a": [1]})
-    assert plt.get_fignums() == []
-
-    fig, ax = plt.subplots()
-
-    def _fail(*args, **kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(fig, "savefig", _fail)
-    with pytest.raises(OSError):
-        utilsQA.save_qa_plot(fig=fig, outfile_root=str(tmp_path / "x"), table={"a": [1]})
-    assert plt.get_fignums() == []
-
-
-def test_check_existing_qa_output(tmp_path):
-    """Both files present and no overwrite: skipped; otherwise the file names."""
-
-    from phangsPipeline import utilsQA
-
-    root = str(tmp_path / "plot")
-    assert utilsQA.check_existing_qa_output(outfile_root=None) == (None, None)
-    assert utilsQA.check_existing_qa_output(outfile_root=root) == (root + ".png", root + ".ecsv")
-
-    # Only one of the two files: remade
-    open(root + ".png", "w").close()
-    assert utilsQA.check_existing_qa_output(outfile_root=root) == (root + ".png", root + ".ecsv")
-
-    open(root + ".ecsv", "w").close()
-    with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
-        utilsQA.check_existing_qa_output(outfile_root=root)
-    assert utilsQA.check_existing_qa_output(outfile_root=root, overwrite=True)[0] == root + ".png"
-
-
-def test_plot_channel_maps_closes_figure_on_error(tmp_path):
-    """A cube without RA/Dec axes fails in the plot, and the figure is closed."""
-
-    pytest.importorskip("matplotlib")
-    import matplotlib.pyplot as plt
-    from astropy.io import fits
-    from phangsPipeline import utilsQACubePlots
-
-    infile = str(tmp_path / "nowcs.fits")
-    fits.PrimaryHDU(np.ones((3, 4, 4), dtype=np.float32)).writeto(infile)
-
-    plt.close("all")
-    with pytest.raises(Exception):
-        utilsQACubePlots.plot_channel_maps(
-            infile=infile, outfile_root=str(tmp_path / "channel_maps"), stage="imaging")
-    assert plt.get_fignums() == []
