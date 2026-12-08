@@ -89,6 +89,8 @@ def _qa_handler(key_handler):
 def test_key_handler_reads_qa_root(key_handler, tmp_path):
     """qa_root is read from the master key and gives a per-target directory."""
 
+    assert key_handler.has_qa_root()
+
     qa_dir = key_handler.get_qa_dir_for_target(target=_TARGET)
 
     assert os.path.abspath(qa_dir) == str(tmp_path / "data" / "qa" / _TARGET)
@@ -98,6 +100,7 @@ def test_key_handler_without_qa_root(key_handler_no_qa):
     """A key set without qa_root still loads, and has no qa directory."""
 
     assert key_handler_no_qa._qa_root == ""
+    assert not key_handler_no_qa.has_qa_root()
     assert key_handler_no_qa.get_qa_dir_for_target(target=_TARGET) is None
 
 
@@ -167,6 +170,19 @@ def test_loop_qa_missing_inputs(key_handler):
     for r in results:
         assert r["status"] == "skipped"
         assert r["reason"].startswith("missing input")
+
+
+def test_loop_qa_twice_resets_results(key_handler):
+    """A second loop_qa call on the same handler reports only its own checks."""
+
+    qa_handler = _qa_handler(key_handler)
+
+    first = qa_handler.loop_qa(do_imaging=True)
+    second = qa_handler.loop_qa(do_imaging=True)
+
+    assert len(first) == 1
+    assert len(second) == 1
+    assert qa_handler.get_results() == second
 
 
 def _write_test_cube(filename, beam=None):
@@ -493,7 +509,7 @@ def test_run_qa_check_failure_does_not_raise(key_handler):
     qa_handler._run_qa_check(stage="imaging", target=_TARGET, config=_CONFIG,
                              product=_PRODUCT, check="working", function=_working_check)
 
-    results = qa_handler.get_qa_results()
+    results = qa_handler.get_results()
     assert [r["status"] for r in results] == ["failed", "done"]
 
 
@@ -513,7 +529,7 @@ def test_run_qa_check_skipped(key_handler, caplog):
                                         function=_skipped_check) is None
     assert "derived %s %s %s 1as" % (_TARGET, _CONFIG, _PRODUCT) in caplog.text
 
-    results = qa_handler.get_qa_results()
+    results = qa_handler.get_results()
     assert [(r["status"], r["reason"]) for r in results] == [("skipped", "does not apply")]
 
 

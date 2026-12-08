@@ -16,10 +16,11 @@ are built from the key files here, rather than found by matching
 file name patterns as in the original package.
 
 Output file names:
-    {qa_root}/{target}/{stage}/{target}_{config}_{product}/{plot}.png
-    {qa_root}/{target}/{stage}/{target}_{config}_{product}/{plot}.ecsv
+    {qa_root}/{dir}/{stage}/{target}_{config}_{product}/{plot}.png
+    {qa_root}/{dir}/{stage}/{target}_{config}_{product}/{plot}.ecsv
 
-where stage is one of 'imaging', 'postprocess' or 'derived', and the
+where {dir} is the target's directory from the dir_key file (as for
+the other stages, e.g. ngc3627 for the target ngc3627_1), stage is one of 'imaging', 'postprocess' or 'derived', and the
 .ecsv file is an astropy Table of the data that were plotted. The
 derived QA is run once per resolution, at the native resolution and
 at each angular and physical resolution in the derived keys (as in
@@ -133,7 +134,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             logger.error("Need a products list.")
             return (None)
 
-        if self._kh._qa_root is None or self._kh._qa_root == '':
+        if not self._kh.has_qa_root():
             logger.error("The qa root directory has not been set.")
             logger.error("Please set qa_root in your master_key file to run the QA.")
             return (None)
@@ -141,6 +142,11 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if imaging_method not in ['tclean', 'sdintimaging']:
             logger.error("imaging_method %s not recognised" % imaging_method)
             return (None)
+
+        # Start a new record of what was run, skipped or failed, so
+        # that a second call does not also report the first one
+
+        self._qa_results = []
 
         # If requested, make the directories
 
@@ -346,11 +352,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         Return the QA output directory for a target, config, product
         and pipeline stage:
 
-        {qa_root}/{target}/{stage}/{target}_{config}_{product}/
+        {qa_root}/{dir}/{stage}/{target}_{config}_{product}/
 
         or, for a derived product at a resolution res_tag,
 
-        {qa_root}/{target}/{stage}/{target}_{config}_{product}_{res_tag}/
+        {qa_root}/{dir}/{stage}/{target}_{config}_{product}_{res_tag}/
+
+        where {dir} is the target's directory from the dir_key file
+        (see KeyHandler.get_qa_dir_for_target).
         """
 
         qa_dir = self._kh.get_qa_dir_for_target(target=target, changeto=False)
@@ -412,9 +421,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         return (None)
 
-    def get_qa_results(self):
+    def get_results(self):
         """
-        Return the list of QA results.
+        Return the list of QA results of the last loop_qa call (or
+        of the task_qa_* calls since then), one dict per check with
+        stage, target, config, product, res_tag, check, status
+        ('done', 'skipped' or 'failed'), reason and outfile.
         """
         return (self._qa_results)
 
