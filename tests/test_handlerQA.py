@@ -199,7 +199,8 @@ def test_loop_qa_found_input(key_handler):
 
     # The test cube has no beam keywords, so beam_info is skipped, not failed
     assert [(r["check"], r["status"]) for r in results] == [
-        ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done")]
+        ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done"),
+        ("summary", "done")]
     assert results[1]["reason"].startswith("No valid beam information")
 
     outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
@@ -212,6 +213,12 @@ def test_loop_qa_found_input(key_handler):
     assert os.path.isfile(os.path.join(outdir, "channel_maps.png"))
     table = Table.read(os.path.join(outdir, "channel_maps.ecsv"))
     assert sorted(table.colnames) == ["channel", "velocity_kms", "vmax", "vmin"]
+    assert table.meta["stage"] == "imaging"
+
+    assert os.path.isfile(os.path.join(outdir, "summary.png"))
+    table = Table.read(os.path.join(outdir, "summary.ecsv"))
+    assert table["file"][0] == "testgal_C1_co21.fits"
+    assert table["assoc_imaging"][0] == "testgal_C1_co21.fits"
     assert table.meta["stage"] == "imaging"
 
 
@@ -229,13 +236,15 @@ def test_loop_qa_existing_output_skipped(key_handler):
 
     results = qa_handler.loop_qa(do_imaging=True)
     assert [(r["check"], r["status"]) for r in results] == [
-        ("cube_statistics", "skipped"), ("beam_info", "skipped"), ("channel_maps", "skipped")]
+        ("cube_statistics", "skipped"), ("beam_info", "skipped"), ("channel_maps", "skipped"),
+        ("summary", "skipped")]
     assert results[0]["reason"].startswith("output exists")
     assert results[2]["reason"].startswith("output exists")
+    assert results[3]["reason"].startswith("output exists")
 
     # overwrite remakes them
     results = qa_handler.loop_qa(do_imaging=True, overwrite=True)
-    assert [r["status"] for r in results] == ["done", "skipped", "done"]
+    assert [r["status"] for r in results] == ["done", "skipped", "done", "done"]
 
 
 def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
@@ -252,7 +261,8 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
 
     results = _qa_handler(key_handler).loop_qa(do_imaging=True)
     assert [(r["check"], r["status"]) for r in results] == [
-        ("cube_statistics", "failed"), ("beam_info", "skipped"), ("channel_maps", "failed")]
+        ("cube_statistics", "failed"), ("beam_info", "skipped"), ("channel_maps", "failed"),
+        ("summary", "failed")]
 
 
 def test_loop_qa_unreadable_input(key_handler):
@@ -264,8 +274,11 @@ def test_loop_qa_unreadable_input(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_postprocess=True)
 
+    # As in the original, the summary of an unreadable file is still made,
+    # with the defaults (N/A and 0)
     assert [(r["check"], r["status"]) for r in results] == [
-        ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed")]
+        ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed"),
+        ("summary", "done")]
 
 
 def test_loop_qa_derived_resolutions(key_handler, monkeypatch):

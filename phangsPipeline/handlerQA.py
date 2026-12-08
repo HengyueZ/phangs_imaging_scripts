@@ -70,11 +70,13 @@ QA_CHECKS = {
         ('cube_statistics', utilsQACubePlots.plot_cube_statistics),  # issue #5
         ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
         ('channel_maps', utilsQACubePlots.plot_channel_maps),  # issue #10
+        ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'postprocess': [
         ('cube_statistics', utilsQACubePlots.plot_cube_statistics),  # issue #5
         ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
         ('channel_maps', utilsQACubePlots.plot_channel_maps),  # issue #10
+        ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'derived': [
         ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
