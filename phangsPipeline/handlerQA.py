@@ -54,6 +54,33 @@ from . import utilsQACubePlots
 
 logger = logging.getLogger(__name__)
 
+# QA checks run for each pipeline stage, in this order, as (check name,
+# plot function). Each function is called by QAHandler._run_qa_checks
+# with infile, outfile_root ({outdir}/{check name}), stage and
+# overwrite, and for the derived stage also res_tag. A ported plot is
+# added by adding it to the lists here.
+#
+# For the derived stage the original package makes beam_info for every
+# 2D derived map; here it is made once per resolution, from the cube at
+# that resolution, whose beam the moment maps inherit (QA port
+# deviation, see issue #6).
+
+QA_CHECKS = {
+    'imaging': [
+        ('cube_statistics', utilsQACubePlots.plot_cube_statistics),  # issue #5
+        ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
+        ('channel_maps', utilsQACubePlots.plot_channel_maps),  # issue #10
+    ],
+    'postprocess': [
+        ('cube_statistics', utilsQACubePlots.plot_cube_statistics),  # issue #5
+        ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
+        ('channel_maps', utilsQACubePlots.plot_channel_maps),  # issue #10
+    ],
+    'derived': [
+        ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
+    ],
+}
+
 
 class QAHandler(handlerTemplate.HandlerTemplate):
 
@@ -506,6 +533,40 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         return (outfile)
 
+    def _run_qa_checks(
+            self,
+            stage=None,
+            target=None,
+            config=None,
+            product=None,
+            res_tag=None,
+            infile=None,
+            outdir=None,
+            overwrite=False,
+    ):
+        """
+        Run all QA checks of a pipeline stage (QA_CHECKS[stage]) on
+        one input file, in order, each through _run_qa_check.
+        """
+
+        for check, function in QA_CHECKS[stage]:
+
+            function_kwargs = {
+                'infile': infile,
+                'outfile_root': outdir + check,
+                'stage': stage,
+                'overwrite': overwrite,
+            }
+            if stage == 'derived':
+                function_kwargs['res_tag'] = res_tag
+
+            self._run_qa_check(
+                stage=stage, target=target, config=config, product=product,
+                res_tag=res_tag, check=check, function=function,
+                function_kwargs=function_kwargs)
+
+        return (None)
+
     ##############################
     # QA for each pipeline stage #
     ##############################
@@ -605,47 +666,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if outdir is None:
             return (None)
 
-        # Run the QA checks. Each ported plot adds a call to
-        # self._run_qa_check here.
+        # Run the QA checks of this stage (QA_CHECKS)
 
-        # Per-channel statistics (issue #5)
-
-        self._run_qa_check(
+        self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
-            check='cube_statistics',
-            function=utilsQACubePlots.plot_cube_statistics,
-            function_kwargs={
-                'infile': os.path.abspath(indir) + '/' + input_file,
-                'outfile_root': outdir + 'cube_statistics',
-                'stage': stage,
-                'overwrite': overwrite,
-            })
-
-        # Beam shape (issue #6)
-
-        self._run_qa_check(
-            stage=stage, target=target, config=config, product=product,
-            check='beam_info',
-            function=utilsQACubePlots.plot_beam_info,
-            function_kwargs={
-                'infile': os.path.abspath(indir) + '/' + input_file,
-                'outfile_root': outdir + 'beam_info',
-                'stage': stage,
-                'overwrite': overwrite,
-            })
-
-        # Channel maps (issue #10)
-
-        self._run_qa_check(
-            stage=stage, target=target, config=config, product=product,
-            check='channel_maps',
-            function=utilsQACubePlots.plot_channel_maps,
-            function_kwargs={
-                'infile': os.path.abspath(indir) + '/' + input_file,
-                'outfile_root': outdir + 'channel_maps',
-                'stage': stage,
-                'overwrite': overwrite,
-            })
+            infile=os.path.abspath(indir) + '/' + input_file,
+            outdir=outdir, overwrite=overwrite)
 
         return (None)
 
@@ -677,47 +703,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if outdir is None:
             return (None)
 
-        # Run the QA checks. Each ported plot adds a call to
-        # self._run_qa_check here.
+        # Run the QA checks of this stage (QA_CHECKS)
 
-        # Per-channel statistics (issue #5)
-
-        self._run_qa_check(
+        self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
-            check='cube_statistics',
-            function=utilsQACubePlots.plot_cube_statistics,
-            function_kwargs={
-                'infile': os.path.abspath(indir) + '/' + input_file,
-                'outfile_root': outdir + 'cube_statistics',
-                'stage': stage,
-                'overwrite': overwrite,
-            })
-
-        # Beam shape (issue #6)
-
-        self._run_qa_check(
-            stage=stage, target=target, config=config, product=product,
-            check='beam_info',
-            function=utilsQACubePlots.plot_beam_info,
-            function_kwargs={
-                'infile': os.path.abspath(indir) + '/' + input_file,
-                'outfile_root': outdir + 'beam_info',
-                'stage': stage,
-                'overwrite': overwrite,
-            })
-
-        # Channel maps (issue #10)
-
-        self._run_qa_check(
-            stage=stage, target=target, config=config, product=product,
-            check='channel_maps',
-            function=utilsQACubePlots.plot_channel_maps,
-            function_kwargs={
-                'infile': os.path.abspath(indir) + '/' + input_file,
-                'outfile_root': outdir + 'channel_maps',
-                'stage': stage,
-                'overwrite': overwrite,
-            })
+            infile=os.path.abspath(indir) + '/' + input_file,
+            outdir=outdir, overwrite=overwrite)
 
         return (None)
 
@@ -752,25 +743,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if outdir is None:
             return (None)
 
-        # Run the QA checks. Each ported plot adds a call to
-        # self._run_qa_check here.
+        # Run the QA checks of this stage (QA_CHECKS)
 
-        # Beam shape (issue #6). The original package makes this plot
-        # for every 2D derived map; here it is made once per
-        # resolution, from the cube at that resolution, whose beam the
-        # moment maps inherit (QA port deviation, see issue #6).
-
-        self._run_qa_check(
+        self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
             res_tag=res_tag,
-            check='beam_info',
-            function=utilsQACubePlots.plot_beam_info,
-            function_kwargs={
-                'infile': os.path.abspath(indir) + '/' + input_file,
-                'outfile_root': outdir + 'beam_info',
-                'stage': stage,
-                'res_tag': res_tag,
-                'overwrite': overwrite,
-            })
+            infile=os.path.abspath(indir) + '/' + input_file,
+            outdir=outdir, overwrite=overwrite)
 
         return (None)
