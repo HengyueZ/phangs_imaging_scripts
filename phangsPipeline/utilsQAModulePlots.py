@@ -892,8 +892,9 @@ def get_summary_info(infile=None, stage=None):
     Args:
         infile (str): Name of the FITS cube.
         stage (str): 'imaging' or 'postprocess'. Not used for the
-            values; the stage-dependent minor axis is applied in
-            get_summary_text.
+            values (the stage-dependent minor axis is applied in
+            get_summary_text); kept so that all the summary helpers
+            take the same arguments.
 
     Returns:
         dict: object, telename, date, nx, ny, nchan, beam_maj_arcsec,
@@ -947,6 +948,9 @@ def find_summary_associated_files(infile=None, stage=None):
           name with '_pbcorr' and '_trimm' removed plus '_pb.fits'.
           handlerPostprocess writes {t}_{c}_{p}_trimmed_pb.fits, so
           the pb file is never found.
+        - postprocess: both patterns are checked without stopping at
+          the first match, so if both files exist the second one is
+          listed, as in the original.
 
     Cleanup candidate (issue #14): QAHandler._fname_dict already knows
     the pipeline file names (imaging_residual, imaging_mask,
@@ -1026,6 +1030,9 @@ def get_summary_text(infile=None, info=None, associated=None, stage=None):
           so it is always shown as 0.
         - Only files that were found are listed, so the missing-file
           mark is never shown.
+
+    As in the original, the rest frequency is shown only if it is
+    greater than 0.
 
     Args:
         infile (str): Name of the FITS cube.

@@ -713,6 +713,22 @@ def test_find_summary_associated_files_postprocess(tmp_path):
     assert associated["pb"] == str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k_pb.fits")
 
 
+def test_find_summary_associated_files_postprocess_both_pb(tmp_path):
+    """Postprocess: if both pb patterns exist, the second one is listed, as in the original."""
+
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21_pbcorr_trimmed.fits")
+    first = str(tmp_path / "gal_C1_co21_pbcorr_trimmed_pb.fits")
+    # The second pattern removes "_pbcorr" and "_trimm" (leaving "co21ed")
+    second = str(tmp_path / "gal_C1_co21ed_pb.fits")
+    open(first, "w").close()
+    open(second, "w").close()
+
+    associated = qamp.find_summary_associated_files(infile=infile, stage="postprocess")
+    assert associated["pb"] == second
+
+
 @pytest.mark.parametrize("stage", ["imaging", "postprocess"])
 def test_plot_summary(tmp_path, stage):
     """The summary PNG and ECSV are written with the values shown."""
@@ -747,6 +763,29 @@ def test_plot_summary(tmp_path, stage):
         assert table["assoc_postprocess"][0] == "gal_C1_co21.fits"
         assert sorted(c for c in table.colnames if c.startswith("assoc_")) == [
             "assoc_pb", "assoc_postprocess"]
+
+
+def test_plot_summary_existing_output_not_remade(tmp_path):
+    """With overwrite=False, existing outputs are kept and the PNG name is returned.
+
+    Current behaviour, shared with the other plots; issue #17 (F2) changes
+    it to a skipped check.
+    """
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAModulePlots as qamp
+
+    infile = str(tmp_path / "gal_C1_co21.fits")
+    _write_summary_cube(infile)
+    outfile_root = str(tmp_path / "summary")
+
+    png_file = qamp.plot_summary(infile=infile, outfile_root=outfile_root, stage="imaging")
+    os.utime(png_file, (0, 0))
+    os.utime(outfile_root + ".ecsv", (0, 0))
+
+    assert qamp.plot_summary(infile=infile, outfile_root=outfile_root, stage="imaging") == png_file
+    assert os.path.getmtime(png_file) == 0
+    assert os.path.getmtime(outfile_root + ".ecsv") == 0
 
 
 def test_plot_summary_closes_figure_on_error(tmp_path, monkeypatch):
