@@ -1,9 +1,10 @@
-"""utilsQAModulePlots
+"""utilsQACubePlots
 
-QA plots of a single cube, run by the QA handler (handlerQA.QAHandler)
-on the imaging, postprocessed and derived products.
+QA plots of a single cube (or map), run by the QA handler
+(handlerQA.QAHandler) on the imaging, postprocessed and derived
+products.
 
-These are ported from the "module" plots of the PHANGS-ALMA QA
+These are ported from the per-stage QA modules of the PHANGS-ALMA QA
 pipeline (phangs_alma_qa_pipeline) written by Daizhong Liu:
     modules/imaging/imaging_plots.py
     modules/postprocess/postprocess_plots.py
@@ -13,15 +14,15 @@ details (which curves are drawn, unit labels, extra text), so each is
 ported here as one function with a stage argument.
 
 Every plot is saved together with the plotted data as an astropy
-Table (see utilsQA.save_qa_plot), so that the output can be compared numerically
-with the original package.
+Table (see utilsQA.save_qa_plot), so that the output can be
+compared numerically with the original package.
 
 This module is pure Python and does not require CASA.
 
 Example:
-    from phangsPipeline import utilsQAModulePlots as qamp
+    from phangsPipeline import utilsQACubePlots as qacp
 
-    qamp.plot_cube_statistics(
+    qacp.plot_cube_statistics(
         infile='ngc1097_12m+7m+tp_co21_pbcorr_trimmed_k.fits',
         outfile_root='/path/to/qa/cube_statistics',
         stage='postprocess')

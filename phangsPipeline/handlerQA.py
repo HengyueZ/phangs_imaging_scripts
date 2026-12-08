@@ -49,7 +49,7 @@ import os
 from . import handlerTemplate
 from . import utilsFilenames
 from . import utilsQA
-from . import utilsQAModulePlots
+from . import utilsQACubePlots
 
 logger = logging.getLogger(__name__)
 
@@ -601,7 +601,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         self._run_qa_check(
             stage=stage, target=target, config=config, product=product,
             check='cube_statistics',
-            function=utilsQAModulePlots.plot_cube_statistics,
+            function=utilsQACubePlots.plot_cube_statistics,
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'cube_statistics',
@@ -614,7 +614,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         self._run_qa_check(
             stage=stage, target=target, config=config, product=product,
             check='beam_info',
-            function=utilsQAModulePlots.plot_beam_info,
+            function=utilsQACubePlots.plot_beam_info,
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'beam_info',
@@ -627,7 +627,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         self._run_qa_check(
             stage=stage, target=target, config=config, product=product,
             check='channel_maps',
-            function=utilsQAModulePlots.plot_channel_maps,
+            function=utilsQACubePlots.plot_channel_maps,
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'channel_maps',
@@ -673,7 +673,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         self._run_qa_check(
             stage=stage, target=target, config=config, product=product,
             check='cube_statistics',
-            function=utilsQAModulePlots.plot_cube_statistics,
+            function=utilsQACubePlots.plot_cube_statistics,
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'cube_statistics',
@@ -686,7 +686,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         self._run_qa_check(
             stage=stage, target=target, config=config, product=product,
             check='beam_info',
-            function=utilsQAModulePlots.plot_beam_info,
+            function=utilsQACubePlots.plot_beam_info,
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'beam_info',
@@ -699,7 +699,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         self._run_qa_check(
             stage=stage, target=target, config=config, product=product,
             check='channel_maps',
-            function=utilsQAModulePlots.plot_channel_maps,
+            function=utilsQACubePlots.plot_channel_maps,
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'channel_maps',
@@ -752,7 +752,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             stage=stage, target=target, config=config, product=product,
             res_tag=res_tag,
             check='beam_info',
-            function=utilsQAModulePlots.plot_beam_info,
+            function=utilsQACubePlots.plot_beam_info,
             function_kwargs={
                 'infile': os.path.abspath(indir) + '/' + input_file,
                 'outfile_root': outdir + 'beam_info',
