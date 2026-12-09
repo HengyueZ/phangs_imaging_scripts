@@ -5,7 +5,7 @@ import os
 import pytest
 from astropy.table import Table
 
-from .qa_test_utils import write_test_cube
+from .qa_test_utils import write_test_cube, write_test_map
 
 # Load the key writer directly, since importing the phangsPipelineTests package
 # pulls in the full (slow, side-effectful) legacy test suite
@@ -301,12 +301,17 @@ def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
 
     results = _qa_handler(key_handler).loop_qa(do_derived=True)
 
-    # 1as is missing on disk (e.g. finer than the native beam) and is skipped
-    assert [(r["res_tag"], r["check"], r["status"]) for r in results] == [
-        (None, "beam_info", "done"),
-        ("0p5as", "beam_info", "done"),
-        ("1as", "all", "skipped"),
-        ("150pc", "beam_info", "done"),
+    # 1as is missing on disk (e.g. finer than the native beam) and is skipped.
+    # The key set has no moments, so the only derived map is the noise cube,
+    # which is missing at each resolution whose cube exists.
+    assert [(r["res_tag"], r["map"], r["check"], r["status"]) for r in results] == [
+        (None, None, "beam_info", "done"),
+        (None, "noise", "all", "skipped"),
+        ("0p5as", None, "beam_info", "done"),
+        ("0p5as", "noise", "all", "skipped"),
+        ("1as", None, "all", "skipped"),
+        ("150pc", None, "beam_info", "done"),
+        ("150pc", "noise", "all", "skipped"),
     ]
 
     qa_dir = key_handler.get_qa_dir_for_target(target=_TARGET)
@@ -316,6 +321,83 @@ def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
         assert table.meta["stage"] == "derived"
         assert table.meta["res_tag"] == res_tag
         assert "beam_area_pix" not in table.colnames
+
+
+def _set_test_moments(key_handler, monkeypatch):
+    """Give the minimal key set two moments, as in the PHANGS moment key."""
+
+    moments = {"broadmom0": {"ext": "_broad_mom0"}, "strictmom1": {"ext": "_strict_mom1"}}
+    monkeypatch.setattr(key_handler, "get_moment_list",
+                        lambda config=None, product=None: list(moments))
+    monkeypatch.setattr(key_handler, "get_params_for_moment",
+                        lambda moment=None: moments.get(moment))
+
+
+def test_get_derived_map_list(key_handler, monkeypatch):
+    """Map names and files come from the moment key, then the noise cube."""
+
+    _set_test_moments(key_handler, monkeypatch)
+
+    map_list = _qa_handler(key_handler)._get_derived_map_list(
+        target=_TARGET, config=_CONFIG, product=_PRODUCT, res_tag="1as")
+
+    assert map_list == [
+        ("broad_mom0", "testgal_C1_co21_1as_broad_mom0.fits"),
+        ("strict_mom1", "testgal_C1_co21_1as_strict_mom1.fits"),
+        ("noise", "testgal_C1_co21_1as_noise.fits"),
+    ]
+
+
+def test_loop_qa_derived_maps(key_handler, monkeypatch):
+    """Each derived map at each resolution gets its own output directory;
+    missing maps are skipped."""
+
+    pytest.importorskip("matplotlib")
+
+    _set_test_moments(key_handler, monkeypatch)
+    monkeypatch.setattr(key_handler, "get_ang_res_dict",
+                        lambda config=None, product=None: {"1as": 1.0})
+    monkeypatch.setattr(key_handler, "get_phys_res_dict",
+                        lambda config=None, product=None: {})
+
+    derived_dir = key_handler.get_derived_dir_for_target(target=_TARGET)
+    os.makedirs(derived_dir, exist_ok=True)
+    bmaj = 0.5 / 3600.0
+    for name in ["testgal_C1_co21.fits", "testgal_C1_co21_1as.fits"]:
+        write_test_cube(os.path.join(derived_dir, name), beam=(bmaj, bmaj, 0.0))
+    # Native: both moments and the noise cube; 1as: only broad_mom0
+    for name in ["testgal_C1_co21_broad_mom0.fits", "testgal_C1_co21_strict_mom1.fits",
+                 "testgal_C1_co21_1as_broad_mom0.fits"]:
+        write_test_map(os.path.join(derived_dir, name))
+    write_test_cube(os.path.join(derived_dir, "testgal_C1_co21_noise.fits"))
+
+    results = _qa_handler(key_handler).loop_qa(do_derived=True)
+
+    assert [(r["res_tag"], r["map"], r["check"], r["status"]) for r in results] == [
+        (None, None, "beam_info", "done"),
+        (None, "broad_mom0", "image", "done"),
+        (None, "strict_mom1", "image", "done"),
+        (None, "noise", "image", "done"),
+        ("1as", None, "beam_info", "done"),
+        ("1as", "broad_mom0", "image", "done"),
+        ("1as", "strict_mom1", "all", "skipped"),
+        ("1as", "noise", "all", "skipped"),
+    ]
+
+    qa_dir = key_handler.get_qa_dir_for_target(target=_TARGET)
+    for stem, product_type, res_tag in [
+            ("testgal_C1_co21_broad_mom0", "moment_0", None),
+            ("testgal_C1_co21_strict_mom1", "moment_1", None),
+            ("testgal_C1_co21_noise", "noise", None),
+            ("testgal_C1_co21_1as_broad_mom0", "moment_0", "1as")]:
+        outdir = os.path.join(qa_dir, "derived", stem)
+        assert os.path.isfile(os.path.join(outdir, "image.png"))
+        table = Table.read(os.path.join(outdir, "image.ecsv"))
+        assert table["product_type"][0] == product_type
+        assert table.meta["res_tag"] == res_tag
+    # The noise cube is averaged over its channels
+    table = Table.read(os.path.join(qa_dir, "derived", "testgal_C1_co21_noise", "image.ecsv"))
+    assert table.meta["input_ndim"] == 3
 
 
 def test_loop_qa_without_qa_root(key_handler_no_qa):
