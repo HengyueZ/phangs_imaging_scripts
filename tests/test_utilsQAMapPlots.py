@@ -236,3 +236,112 @@ def test_plot_derived_histogram_all_nan_skipped(tmp_path):
     with pytest.raises(utilsQA.QACheckSkipped, match="No finite pixels"):
         utilsQAMapPlots.plot_derived_histogram(infile=infile, outfile_root=outfile_root)
     assert not os.path.exists(outfile_root + ".png")
+
+
+def _write_beam_map(filename, data=None, beam=(1.0, 0.8, 33.0)):
+    """Test map with TELESCOP and a beam (bmaj, bmin in arcsec, bpa in deg)."""
+
+    from astropy.io import fits
+
+    data = write_test_map(filename, data=data)
+    with fits.open(filename, mode="update") as hdul:
+        hdul[0].header["TELESCOP"] = "ALMA"
+        if beam is not None:
+            hdul[0].header["BMAJ"] = beam[0] / 3600.0
+            hdul[0].header["BMIN"] = beam[1] / 3600.0
+            hdul[0].header["BPA"] = beam[2]
+    return data
+
+
+def test_get_derived_summary_text_defaults():
+    """An unreadable file shows the defaults of the original; the minor axis
+    is read from the wrong key and always 0 (issue #23)."""
+
+    from phangsPipeline import utilsQAMapPlots
+
+    summary_text, stats_text, shown = utilsQAMapPlots.get_derived_summary_text(
+        infile="/dir/gal_C1_co21_broad_mom0.fits", info={}, stats={})
+
+    assert "File: gal_C1_co21_broad_mom0.fits" in summary_text
+    assert "Product Type: unknown" in summary_text
+    assert "Object: N/A" in summary_text
+    assert 'Beam: 0.000" x 0.000" @ 0.0°' in summary_text
+    assert "N valid pixels: 0" in stats_text
+    assert "Mean: 0.0000e+00" in stats_text
+
+    _, _, shown = utilsQAMapPlots.get_derived_summary_text(
+        infile="x.fits", info={"beam_maj_arcsec": 1.0, "beam_min_arcsec": 0.8}, stats={})
+    assert shown["bmaj_arcsec"] == 1.0
+    assert shown["bmin_arcsec"] == 0
+
+
+def test_plot_derived_summary(tmp_path):
+    """Header values and statistics of the finite pixels are saved as shown."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQA, utilsQAMapPlots
+
+    infile = str(tmp_path / "gal_C1_co21_1as_strict_mom1.fits")
+    data = _write_beam_map(infile)
+    outfile_root = str(tmp_path / "qa" / "derived_summary")
+
+    png_file = utilsQAMapPlots.plot_derived_summary(
+        infile=infile, outfile_root=outfile_root, res_tag="1as")
+
+    assert png_file == outfile_root + ".png"
+    row = Table.read(outfile_root + ".ecsv")[0]
+    valid = data[np.isfinite(data)]
+    assert row["file"] == "gal_C1_co21_1as_strict_mom1.fits"
+    assert row["product_type"] == "moment_1"
+    assert row["object"] == "TESTGAL"
+    assert row["telescope"] == "ALMA"
+    assert (row["nx"], row["ny"]) == (5, 4)
+    assert row["bmaj_arcsec"] == pytest.approx(1.0)
+    assert row["bmin_arcsec"] == 0.0  # bug kept from the original (issue #23)
+    assert row["bpa_deg"] == 33.0
+    assert row["bunit"] == "K km/s"
+    assert row["n_valid"] == valid.size
+    assert row["mean"] == float(np.nanmean(valid))
+    assert row["median"] == float(np.nanmedian(valid))
+    assert row["std"] == float(np.nanstd(valid))
+    assert (row["min"], row["max"]) == (float(valid.min()), float(valid.max()))
+
+    table = Table.read(outfile_root + ".ecsv")
+    assert table.meta["stage"] == "derived"
+    assert table.meta["res_tag"] == "1as"
+
+    with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
+        utilsQAMapPlots.plot_derived_summary(
+            infile=infile, outfile_root=outfile_root, overwrite=False)
+
+
+def test_plot_derived_summary_no_beam_all_nan_unreadable(tmp_path):
+    """No beam gives 0; an all-NaN map gives NaN statistics; an unreadable file
+    still gives a summary with the defaults, as in the original."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAMapPlots
+
+    infile = str(tmp_path / "gal_C1_co21_broad_mom0.fits")
+    _write_beam_map(infile, beam=None)
+    root = str(tmp_path / "qa_nobeam" / "derived_summary")
+    assert utilsQAMapPlots.plot_derived_summary(infile=infile, outfile_root=root) is not None
+    row = Table.read(root + ".ecsv")[0]
+    assert (row["bmaj_arcsec"], row["bmin_arcsec"], row["bpa_deg"]) == (0.0, 0.0, 0.0)
+
+    infile = str(tmp_path / "gal_C1_co21_strict_ew.fits")
+    _write_beam_map(infile, data=np.full((4, 5), np.nan))
+    root = str(tmp_path / "qa_nan" / "derived_summary")
+    assert utilsQAMapPlots.plot_derived_summary(infile=infile, outfile_root=root) is not None
+    row = Table.read(root + ".ecsv")[0]
+    assert row["n_valid"] == 0
+    assert np.isnan(row["mean"])
+
+    infile = str(tmp_path / "gal_C1_co21_broad_tpeak.fits")
+    open(infile, "w").close()
+    root = str(tmp_path / "qa_broken" / "derived_summary")
+    assert utilsQAMapPlots.plot_derived_summary(infile=infile, outfile_root=root) is not None
+    row = Table.read(root + ".ecsv")[0]
+    assert row["product_type"] == "unknown"
+    assert row["object"] == "N/A"
+    assert (row["nx"], row["n_valid"], row["mean"]) == (0, 0, 0.0)

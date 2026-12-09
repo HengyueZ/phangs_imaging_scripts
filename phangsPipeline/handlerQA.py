@@ -106,6 +106,7 @@ QA_CHECKS = {
     'derived_maps': [
         ('image', utilsQAMapPlots.plot_derived_image),  # issue #20
         ('histogram', utilsQAMapPlots.plot_derived_histogram),  # issue #21
+        ('derived_summary', utilsQAMapPlots.plot_derived_summary),  # issue #22
     ],
 }
 

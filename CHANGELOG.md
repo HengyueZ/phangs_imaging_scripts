@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Set `singlescale_mask_absolute=True` as the default in imaging, reflecting actual imaging usage. (#418).
 - Add ``QAHandler`` and an optional ``qa_root`` in the master key, to make quality assessment (QA) plots of the imaging, postprocessed and derived products, with a ``do_qa`` switch in the run script.
 - Add QA plots ported from Daizhong Liu's PHANGS-ALMA QA pipeline (``utilsQACubePlots``): per-channel cube statistics, beam shape, channel maps and a text summary of each cube (header values and associated files), each saved together with the plotted data as an ECSV table.
-- Add QA plots of each derived map (moment maps and the noise cube, at each resolution), ported from the same package (``utilsQAMapPlots``): an image of the map and a histogram of its pixel values.
+- Add QA plots of each derived map (moment maps and the noise cube, at each resolution), ported from the same package (``utilsQAMapPlots``): an image of the map, a histogram of its pixel values and a text summary (header values and statistics).
 
 ### Changed
 

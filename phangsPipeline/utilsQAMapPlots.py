@@ -25,6 +25,7 @@ Example:
     infile = 'ngc1097_12m+7m+tp_co21_1as_broad_mom0.fits'
     qamp.plot_derived_image(infile=infile, outfile_root='/path/to/qa/image')
     qamp.plot_derived_histogram(infile=infile, outfile_root='/path/to/qa/histogram')
+    qamp.plot_derived_summary(infile=infile, outfile_root='/path/to/qa/derived_summary')
 """
 
 import logging
@@ -509,6 +510,255 @@ def plot_derived_histogram(
             table.meta['res_tag'] = res_tag
             table.meta['infile'] = infile
             table.meta['input_ndim'] = int(input_ndim)
+
+            saved = utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
+        finally:
+            plt.close(fig)
+
+    # Nothing was written: the QA handler records this as failed
+
+    if not saved:
+        return (None)
+
+    return (png_file)
+
+
+##############################################################
+# Text summary of the map
+##############################################################
+
+def get_derived_summary_text(infile=None, info=None, stats=None):
+    """
+    Text of the two boxes of the derived map summary, and the values
+    shown in them.
+
+    Ported from the text lines of plot_derived_summary in Daizhong
+    Liu's modules/derived/derived_plots.py, with the same defaults for
+    missing values (an unreadable file shows 'unknown', N/A and 0).
+
+    Notes kept from the original (QA port, issue #22; not changed):
+        - The minor axis is always 0: the original reads the key
+          'beam_minor_arcsec', but extract_image_info stores
+          'beam_min_arcsec' (issue #23; the same bug as the
+          postprocess summary, issue #15).
+
+    Args:
+        infile (str): Name of the FITS map (only its base name is
+            shown).
+        info (dict): Header values from utilsQACubePlots.get_summary_info
+            (an empty dict if the file could not be read), plus
+            'product_type'.
+        stats (dict): Statistics from
+            utilsQACubePlots.compute_plane_statistics (an empty dict if
+            the file could not be read).
+
+    Returns:
+        tuple: (summary_text, stats_text, shown), the text of the
+        header box and of the statistics box, and a dict of the values
+        shown.
+    """
+
+    if info is None:
+        info = {}
+    if stats is None:
+        stats = {}
+
+    shown = {
+        'file': os.path.basename(infile),
+        'product_type': info.get('product_type', 'unknown'),
+        'object': info.get('object', 'N/A'),
+        'telescope': info.get('telename', 'N/A'),
+        'date': info.get('date', 'N/A'),
+        'nx': info.get('nx', 0),
+        'ny': info.get('ny', 0),
+        'bmaj_arcsec': info.get('beam_maj_arcsec', 0),
+        # Bug kept from the original: wrong key, always 0 (issue #23)
+        'bmin_arcsec': info.get('beam_minor_arcsec', 0),
+        'bpa_deg': info.get('beam_pa_deg', 0),
+        'bunit': info.get('bunit', 'N/A'),
+        'n_valid': stats.get('n_valid', 0),
+        'mean': stats.get('mean', 0),
+        'median': stats.get('median', 0),
+        'std': stats.get('std', 0),
+        'min': stats.get('min', 0),
+        'max': stats.get('max', 0),
+    }
+
+    summary_text = 'Derived Product Summary\n\n'
+    summary_text += 'File: %s\n\n' % shown['file']
+    summary_text += 'Product Type: %s\n' % shown['product_type']
+    summary_text += 'Object: %s\n' % shown['object']
+    summary_text += 'Telescope: %s\n' % shown['telescope']
+    summary_text += 'Date: %s\n\n' % shown['date']
+    summary_text += 'Image Size: %d x %d\n' % (shown['nx'], shown['ny'])
+    summary_text += 'Beam: %.3f" x %.3f" @ %.1f°\n' % (
+        shown['bmaj_arcsec'], shown['bmin_arcsec'], shown['bpa_deg'])
+    summary_text += 'Unit: %s\n' % shown['bunit']
+
+    stats_text = 'Statistics:\n\n'
+    stats_text += 'N valid pixels: %d\n' % shown['n_valid']
+    stats_text += 'Mean: %.4e\n' % shown['mean']
+    stats_text += 'Median: %.4e\n' % shown['median']
+    stats_text += 'Std: %.4e\n' % shown['std']
+    stats_text += 'Min: %.4e\n' % shown['min']
+    stats_text += 'Max: %.4e' % shown['max']
+
+    return (summary_text, stats_text, shown)
+
+
+def plot_derived_summary(
+        infile=None,
+        outfile_root=None,
+        stage='derived',
+        res_tag=None,
+        dpi=utilsQA.QA_DPI,
+        overwrite=True,
+):
+    """
+    Plot a text-only summary of a derived map: header values (file,
+    product type, object, telescope, date, size, beam, unit) and the
+    statistics of the finite pixels (number, mean, median, standard
+    deviation, minimum, maximum).
+
+    Ported from plot_derived_summary in Daizhong Liu's
+    modules/derived/derived_plots.py. The header values come from
+    utilsQACubePlots.get_summary_info (issue #14) and the statistics
+    from utilsQACubePlots.compute_plane_statistics (issue #5), which
+    read the same keywords and use the same numpy calls as the
+    original. A 3D input (the noise cube) is averaged over its first
+    axis (see read_qa_map). The original saves the plot as
+    derived_summary.png; here it is {outfile_root}.png, in a directory
+    per map (see handlerQA).
+
+    As in the original, a file that cannot be read still gives a
+    summary, with the defaults ('unknown', N/A and 0), and a map
+    without finite pixels shows N valid pixels 0 and NaN statistics.
+
+    Notes kept from the original (QA port, issue #22; not changed):
+        - The minor axis is always 0 (see get_derived_summary_text,
+          issue #23).
+        - The product type is wrong for some pipeline maps (see
+          determine_product_type, issue #23).
+        - The fixed text panel carries no information, and the
+          original also looks up associated files (only the map
+          itself) without showing them; that lookup is not ported.
+
+    Args:
+        infile (str): Name of the FITS map.
+        outfile_root (str): Full path of the output files, without
+            extension (e.g. {outdir}/derived_summary).
+        stage (str, optional): Only 'derived'. Passed by the QA
+            handler and stored in the table metadata.
+        res_tag (str, optional): Resolution of the map (e.g. '1as',
+            None for the native resolution), stored in the table
+            metadata.
+        dpi (int, optional): Resolution of the PNG. Defaults to
+            utilsQA.QA_DPI (200, as in the original package).
+        overwrite (bool, optional): If True, existing outputs are
+            remade. If False and the outputs already exist, raise
+            utilsQA.QACheckSkipped (recorded as skipped by the QA
+            handler). Must be True to replace older plots. Defaults
+            to True.
+
+    Returns:
+        str: Name of the PNG file, or None if nothing was made
+        (e.g. unknown stage, missing input file, or the outputs could
+        not be saved).
+
+    Raises:
+        utilsQA.QACheckSkipped: if the outputs exist and overwrite is
+            False.
+
+    Output files:
+        {outfile_root}.png
+        {outfile_root}.ecsv, an astropy Table with one row and the
+        values shown: file, product_type, object, telescope, date, nx,
+        ny, bmaj_arcsec, bmin_arcsec (as shown, i.e. 0), bpa_deg,
+        bunit, n_valid, mean, median, std, min and max. The stage,
+        res_tag and input file are stored in the table metadata.
+    """
+
+    if stage != 'derived':
+        logger.error("stage %s not recognised" % stage)
+        return (None)
+
+    # Raises utilsQA.QACheckSkipped if the outputs exist
+
+    png_file, table_file = utilsQA.check_existing_qa_output(
+        outfile_root=outfile_root, overwrite=overwrite)
+    if png_file is None:
+        return (None)
+
+    if infile is None or not os.path.isfile(infile):
+        logger.error("Input file not found: " + str(infile))
+        return (None)
+
+    # Header values. As in the original, the product type is only set
+    # if the file can be read.
+
+    info = utilsQACubePlots.get_summary_info(infile=infile, stage=stage)
+    if len(info) > 0:
+        info['product_type'] = determine_product_type(infile=infile)
+
+    # Statistics of the map, or none if it cannot be read
+
+    try:
+        data, header, input_ndim = read_qa_map(infile=infile)
+        stats = utilsQACubePlots.compute_plane_statistics(data=data)
+    except Exception as e:
+        logger.warning("Could not read the data of " + str(infile) + ": " + str(e))
+        stats = {}
+
+    summary_text, stats_text, shown = get_derived_summary_text(
+        infile=infile, info=info, stats=stats)
+
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    # Use the matplotlib settings of the original package for this
+    # plot only
+
+    with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
+
+        fig = plt.figure(figsize=(14, 10))
+
+        # Close the figure also if something fails before it is saved
+        # (save_qa_plot closes it once it is called)
+
+        saved = False
+        try:
+            gs = fig.add_gridspec(3, 3, hspace=0.3, wspace=0.3)
+
+            ax1 = fig.add_subplot(gs[0, :])
+            ax1.axis('off')
+            ax1.text(0.05, 0.95, summary_text, transform=ax1.transAxes, fontsize=11,
+                     verticalalignment='top', fontfamily='monospace',
+                     bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.3))
+
+            ax2 = fig.add_subplot(gs[1, :])
+            ax2.axis('off')
+            ax2.text(0.05, 0.95, stats_text, transform=ax2.transAxes, fontsize=10,
+                     verticalalignment='top', fontfamily='monospace',
+                     bbox=dict(boxstyle='round', facecolor='lightyellow', alpha=0.3))
+
+            ax3 = fig.add_subplot(gs[2, :])
+            ax3.axis('off')
+            ax3.text(0.5, 0.7, 'PHANGS ALMA QA - Derived Product Quality Assessment',
+                     ha='center', va='center', fontsize=14, fontweight='bold')
+
+            columns = {}
+            for key in ['file', 'product_type', 'object', 'telescope', 'date', 'bunit']:
+                columns[key] = [str(shown[key])]
+            for key in ['nx', 'ny', 'n_valid']:
+                columns[key] = np.array([shown[key]], dtype=int)
+            for key in ['bmaj_arcsec', 'bmin_arcsec', 'bpa_deg', 'mean', 'median', 'std', 'min', 'max']:
+                columns[key] = np.array([shown[key]], dtype=float)
+
+            table = Table(columns)
+            table.meta['stage'] = stage
+            table.meta['res_tag'] = res_tag
+            table.meta['infile'] = infile
 
             saved = utilsQA.save_qa_plot(
                 fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)

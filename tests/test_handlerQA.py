@@ -377,13 +377,17 @@ def test_loop_qa_derived_maps(key_handler, monkeypatch):
         (None, None, "beam_info", "done"),
         (None, "broad_mom0", "image", "done"),
         (None, "broad_mom0", "histogram", "done"),
+        (None, "broad_mom0", "derived_summary", "done"),
         (None, "strict_mom1", "image", "done"),
         (None, "strict_mom1", "histogram", "done"),
+        (None, "strict_mom1", "derived_summary", "done"),
         (None, "noise", "image", "done"),
         (None, "noise", "histogram", "done"),
+        (None, "noise", "derived_summary", "done"),
         ("1as", None, "beam_info", "done"),
         ("1as", "broad_mom0", "image", "done"),
         ("1as", "broad_mom0", "histogram", "done"),
+        ("1as", "broad_mom0", "derived_summary", "done"),
         ("1as", "strict_mom1", "all", "skipped"),
         ("1as", "noise", "all", "skipped"),
     ]
@@ -402,6 +406,9 @@ def test_loop_qa_derived_maps(key_handler, monkeypatch):
         assert os.path.isfile(os.path.join(outdir, "histogram.png"))
         table = Table.read(os.path.join(outdir, "histogram.ecsv"))
         assert table.meta["product_type"] == product_type
+        assert table.meta["res_tag"] == res_tag
+        table = Table.read(os.path.join(outdir, "derived_summary.ecsv"))
+        assert table["product_type"][0] == product_type
         assert table.meta["res_tag"] == res_tag
     # The noise cube is averaged over its channels
     table = Table.read(os.path.join(qa_dir, "derived", "testgal_C1_co21_noise", "image.ecsv"))
