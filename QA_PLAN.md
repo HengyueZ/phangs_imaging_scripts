@@ -6,7 +6,7 @@
  
 | | |
 |---|---|
-| **Last updated** | 2026-12-08 |
+| **Last updated** | 2026-12-09 |
 | **Upstream repo** | [akleroy/phangs_imaging_scripts](https://github.com/akleroy/phangs_imaging_scripts) |
 | **Team fork** | [HengyueZ/phangs_imaging_scripts](https://github.com/HengyueZ/phangs_imaging_scripts) |
 | **Integration branch** | `CMZ-QA` (development on `QA-build`; fork `master` mirrors upstream). See §3. |
@@ -337,6 +337,7 @@ Proposed (design draft, not agreed):
  
 | Date | Decision | Who |
 |---|---|---|
+| 2026-12-09 | QA plots are remade by default (`overwrite=True` in `QAHandler.loop_qa`, the plot functions and `utilsQA.check_existing_qa_output`), because QA is usually re-run after the products change; `overwrite=False` keeps existing plots and records them as skipped ("output exists"). Documented in the handler docs; from Francesco's review of #19 (finding 1) | Hengyue |
 | 2026-12-08 | The per-cube QA plot module `utilsQAModulePlots` is renamed `utilsQACubePlots` ("module" referred to the layout of Daizhong's package); done in the infrastructure-review PR (#17, F7), which also covers the other review items | Hengyue |
 | 2026-12-02 | A5 (partial): QA output layout below `qa_root` is nested, `{qa_root}/{target}/{stage}/{t}_{c}_{p}[_{res_tag}]/{plot}.png` + `{plot}.ecsv` (target directory from `dir_key`), not flat like the other stage roots; raised in Francesco's review (#17) | Team (presented by Hengyue) |
 | 2026-11-26 | Each issue is developed on a branch `QA-build-<task name>` off `QA-build` and merged via a PR into `QA-build` after review by team members; the PR shows Daizhong's and our plot side by side (§3 rule 7) | Team meeting |
