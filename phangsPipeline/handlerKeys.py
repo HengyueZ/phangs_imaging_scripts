@@ -438,7 +438,7 @@ class KeyHandler:
 
         # The qa root is optional, only needed when running the QA handler
 
-        if self._qa_root is None or self._qa_root == '':
+        if not self.has_qa_root():
             logger.warning("The qa root directory has not been set.")
             logger.warning("Please set qa_root in your master_key file if you want to run the QA handler.")
 
@@ -1225,6 +1225,11 @@ class KeyHandler:
     def check_dir_existence(self, imaging=True, postprocess=True, derived=True, release=True, qa=False):
         """
         Check the existence of the directories for imaging and post-processing.
+
+        Each flag (imaging, postprocess, derived, release, qa) selects
+        the per-target directories below the corresponding root. qa
+        (default False) checks {qa_root}/{dir}/ for each dir_key
+        directory; it is off by default because qa_root is optional.
         """
 
         logger.info("--------------------------------------")
@@ -1269,7 +1274,7 @@ class KeyHandler:
                 if os.path.isdir(self._qa_root + this_dir):
                     found_dirs += 1
                 else:
-                    logging.warning("Missing qa directory: " + self._qa_root + this_dir)
+                    logger.warning("Missing qa directory: " + self._qa_root + this_dir)
                     missing_dirs.append(self._qa_root + this_dir)
 
         logging.info("Found " + str(found_dirs) + " directories.")
@@ -1323,8 +1328,8 @@ class KeyHandler:
         elif release:
             this_dir = self._release_root + self._dir_for_target[target] + '/'
         elif qa:
-            if self._qa_root is None or self._qa_root == '':
-                logging.error("The qa root directory has not been set. Set qa_root in your master_key file.")
+            if not self.has_qa_root():
+                logger.error("The qa root directory has not been set. Set qa_root in your master_key file.")
                 return None
             this_dir = self._qa_root + self._dir_for_target[target] + '/'
         elif cleanmask:
@@ -1377,8 +1382,20 @@ class KeyHandler:
         """
         Return the QA working directory given a target name. If
         changeto is true, then change directory to that location.
+
+        As for the other stages, the directory comes from the dir_key
+        file, not the target name: e.g. a target ngc3627_1 mapped to
+        ngc3627 gives {qa_root}/ngc3627/. Returns None (and logs an
+        error) if qa_root is not set.
         """
         return self._get_dir_for_target(target=target, changeto=changeto, qa=True)
+
+    def has_qa_root(self):
+        """
+        Return True if qa_root is set in the master key. qa_root is
+        optional and only needed to run the QA handler.
+        """
+        return not (self._qa_root is None or self._qa_root == '')
 
     def get_vfield_dir_for_target(self, target=None, changeto=False):
         """
@@ -3214,6 +3231,11 @@ class KeyHandler:
                                  qa=False):
         """
         Make any missing imaging or postprocessing directories.
+
+        Each flag makes the root and the per-target directories of
+        that type. qa (default False) makes qa_root and
+        {qa_root}/{dir}/ for each dir_key directory. If qa_root is
+        not set, an error is logged and no qa directory is made.
         """
 
         if not ms_root and not imaging and not postprocess and not derived and not release and not qa:
@@ -3256,12 +3278,12 @@ class KeyHandler:
                 os.makedirs(self._release_root)
 
         if qa:
-            if self._qa_root is None or self._qa_root == '':
+            if not self.has_qa_root():
                 # qa_root is optional, so don't make anything if it is not set
-                logging.error("The qa root directory has not been set. Set qa_root in your master_key file.")
+                logger.error("The qa root directory has not been set. Set qa_root in your master_key file.")
                 qa = False
             elif not os.path.isdir(self._qa_root):
-                logging.info("Creating qa root directory: " + self._qa_root)
+                logger.info("Creating qa root directory: " + self._qa_root)
                 os.makedirs(self._qa_root)
 
         missing_dirs = self.check_dir_existence(imaging=imaging, postprocess=postprocess, derived=derived,

@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Allow override parameters in chunked imaging handler (#417).
 - Added support for gridding multiple singledish mosaics in the singledish pipeline (#414).
 - Set `singlescale_mask_absolute=True` as the default in imaging, reflecting actual imaging usage. (#418).
+- Add ``QAHandler`` and an optional ``qa_root`` in the master key, to make quality assessment (QA) plots of the imaging, postprocessed and derived products, with a ``do_qa`` switch in the run script.
+- Add QA plots ported from Daizhong Liu's PHANGS-ALMA QA pipeline (``utilsQACubePlots``): per-channel cube statistics, beam shape, channel maps and a text summary of each cube (header values and associated files), each saved together with the plotted data as an ECSV table.
 
 ### Changed
 

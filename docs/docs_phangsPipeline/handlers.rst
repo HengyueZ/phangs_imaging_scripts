@@ -16,3 +16,4 @@ the data, imaging, postprocessing, and creating derived products.
     handlers/ImagingChunkedHandler
     handlers/PostProcessHandler
     handlers/DerivedHandler
+    handlers/QAHandler

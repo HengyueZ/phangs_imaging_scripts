@@ -72,6 +72,14 @@ products. Each individual target will have a subdirectory of this parent derived
 directory where processing for that target occurs. The velocity field can either be
 provided or created from the moment-1 in the derived products stage.
 
+``qa_root``: This is the root directory for the quality assessment (QA) plots made
+by the ``QAHandler``. Each target has a subdirectory (named as in the ``dir_key``),
+with one subdirectory per pipeline stage (``imaging``, ``postprocess``, ``derived``).
+Each plot is written as a PNG together with an ECSV table of the plotted data.
+
+.. note::
+    ``qa_root`` is optional. You only need this if you are running the QA.
+
 ------------------------------------
 Files giving locations of input data
 ------------------------------------
