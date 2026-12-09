@@ -22,9 +22,9 @@ This module is pure Python and does not require CASA.
 Example:
     from phangsPipeline import utilsQAMapPlots as qamp
 
-    qamp.plot_derived_image(
-        infile='ngc1097_12m+7m+tp_co21_1as_broad_mom0.fits',
-        outfile_root='/path/to/qa/image')
+    infile = 'ngc1097_12m+7m+tp_co21_1as_broad_mom0.fits'
+    qamp.plot_derived_image(infile=infile, outfile_root='/path/to/qa/image')
+    qamp.plot_derived_histogram(infile=infile, outfile_root='/path/to/qa/histogram')
 """
 
 import logging
@@ -36,6 +36,7 @@ from astropy.io import fits
 from astropy.table import Table
 
 from . import utilsQA
+from . import utilsQACubePlots
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +334,177 @@ def plot_derived_image(
                 'max': np.array([data_max], dtype=float),
                 'mean': np.array([data_mean], dtype=float),
             })
+            table.meta['stage'] = stage
+            table.meta['res_tag'] = res_tag
+            table.meta['infile'] = infile
+            table.meta['input_ndim'] = int(input_ndim)
+
+            saved = utilsQA.save_qa_plot(
+                fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
+        finally:
+            plt.close(fig)
+
+    # Nothing was written: the QA handler records this as failed
+
+    if not saved:
+        return (None)
+
+    return (png_file)
+
+
+##############################################################
+# Histogram of the pixel values
+##############################################################
+
+def plot_derived_histogram(
+        infile=None,
+        outfile_root=None,
+        stage='derived',
+        res_tag=None,
+        dpi=utilsQA.QA_DPI,
+        overwrite=True,
+):
+    """
+    Plot the histogram of the finite pixel values of a derived map,
+    with the number of pixels, mean, median and standard deviation in
+    a text box.
+
+    Ported from plot_histogram in Daizhong Liu's
+    modules/derived/derived_plots.py. The number of bins is
+    min(100, int(sqrt(N))) for N finite pixels, or the bins [0, 1, 2]
+    (ticks at 0 and 1) if the product type contains 'mask'. A 3D
+    input (the noise cube) is averaged over its first axis (see
+    read_qa_map). The original saves the plot as histogram.png; here
+    it is {outfile_root}.png, in a directory per map (see handlerQA).
+
+    The statistics in the text box are those of
+    utilsQACubePlots.compute_plane_statistics, which uses the same
+    numpy calls on the finite pixels as the original.
+
+    Notes kept from the original (QA port, issue #21; not changed):
+        - The mask branch never applies to the pipeline masks, whose
+          product type is 'unknown' (see determine_product_type,
+          issue #23).
+        - Linear counts: for the skewed moment-0 and peak-intensity
+          maps most pixels fall in one bin.
+        - Std is the population standard deviation (ddof = 0).
+
+    Args:
+        infile (str): Name of the FITS map.
+        outfile_root (str): Full path of the output files, without
+            extension (e.g. {outdir}/histogram).
+        stage (str, optional): Only 'derived'. Passed by the QA
+            handler and stored in the table metadata.
+        res_tag (str, optional): Resolution of the map (e.g. '1as',
+            None for the native resolution), stored in the table
+            metadata.
+        dpi (int, optional): Resolution of the PNG. Defaults to
+            utilsQA.QA_DPI (200, as in the original package).
+        overwrite (bool, optional): If True, existing outputs are
+            remade. If False and the outputs already exist, raise
+            utilsQA.QACheckSkipped (recorded as skipped by the QA
+            handler). Must be True to replace older plots. Defaults
+            to True.
+
+    Returns:
+        str: Name of the PNG file, or None if nothing was made
+        (e.g. unknown stage, missing input file, or the outputs could
+        not be saved).
+
+    Raises:
+        utilsQA.QACheckSkipped: if the outputs exist and overwrite is
+            False, or if the map has no finite pixels (the original
+            makes no plot then).
+
+    Output files:
+        {outfile_root}.png
+        {outfile_root}.ecsv, an astropy Table with one row per bar and
+        columns bin_lo, bin_hi and count (the values returned by
+        matplotlib's hist, i.e. exactly the bars drawn). The text box
+        values (n_pixels, mean, median, std), product_type, bunit,
+        stage, res_tag and input file are stored in the table
+        metadata.
+    """
+
+    if stage != 'derived':
+        logger.error("stage %s not recognised" % stage)
+        return (None)
+
+    # Check for existing output before reading the map. Raises
+    # utilsQA.QACheckSkipped if it exists.
+
+    png_file, table_file = utilsQA.check_existing_qa_output(
+        outfile_root=outfile_root, overwrite=overwrite)
+    if png_file is None:
+        return (None)
+
+    if infile is None or not os.path.isfile(infile):
+        logger.error("Input file not found: " + str(infile))
+        return (None)
+
+    data, header, input_ndim = read_qa_map(infile=infile)
+
+    valid_data = data[np.isfinite(data)]
+
+    if len(valid_data) == 0:
+        raise utilsQA.QACheckSkipped("No finite pixels in " + str(infile))
+
+    product_type = determine_product_type(infile=infile)
+    bunit = header.get('BUNIT', '').strip()
+
+    stats = utilsQACubePlots.compute_plane_statistics(data=valid_data)
+
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    # Use the matplotlib settings of the original package for this
+    # plot only
+
+    with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
+
+        fig, ax = plt.subplots(figsize=(10, 6))
+
+        # Close the figure also if something fails before it is saved
+        # (save_qa_plot closes it once it is called)
+
+        saved = False
+        try:
+            if 'mask' in product_type:
+                bins = [0, 1, 2]
+                counts, edges, _ = ax.hist(valid_data, bins=bins, edgecolor='black', alpha=0.7)
+                ax.set_xticks([0, 1])
+            else:
+                n_bins = min(100, int(np.sqrt(len(valid_data))))
+                counts, edges, _ = ax.hist(valid_data, bins=n_bins, edgecolor='black', alpha=0.7)
+
+            ax.set_xlabel('Pixel Value (%s)' % bunit)
+            ax.set_ylabel('Count')
+            ax.set_title('Pixel Value Distribution\n%s' % os.path.basename(infile))
+            ax.grid(True, alpha=0.3)
+
+            stats_text = 'N pixels: %d\n' % stats['n_valid']
+            stats_text += 'Mean: %.3e\n' % stats['mean']
+            stats_text += 'Median: %.3e\n' % stats['median']
+            stats_text += 'Std: %.3e' % stats['std']
+
+            props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
+            ax.text(0.98, 0.98, stats_text, transform=ax.transAxes, fontsize=9,
+                    verticalalignment='top', horizontalalignment='right', bbox=props)
+
+            fig.tight_layout()
+
+            edges = np.asarray(edges, dtype=float)
+            table = Table({
+                'bin_lo': edges[:-1],
+                'bin_hi': edges[1:],
+                'count': np.asarray(counts, dtype=float),
+            })
+            table.meta['n_pixels'] = int(stats['n_valid'])
+            table.meta['mean'] = stats['mean']
+            table.meta['median'] = stats['median']
+            table.meta['std'] = stats['std']
+            table.meta['product_type'] = product_type
+            table.meta['bunit'] = bunit
             table.meta['stage'] = stage
             table.meta['res_tag'] = res_tag
             table.meta['infile'] = infile

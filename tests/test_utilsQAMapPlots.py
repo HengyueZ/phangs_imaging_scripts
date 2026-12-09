@@ -163,3 +163,76 @@ def test_plot_derived_image_bad_args(tmp_path):
     write_test_map(infile)
     assert utilsQAMapPlots.plot_derived_image(
         infile=infile, outfile_root=outfile_root, stage="imaging") is None
+
+
+def test_plot_derived_histogram(tmp_path):
+    """Bars and text box values match numpy; counts sum to the finite pixels."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQA, utilsQAMapPlots
+
+    infile = str(tmp_path / "gal_C1_co21_1as_broad_mom0.fits")
+    rng = np.random.default_rng(0)
+    data = rng.normal(10.0, 3.0, (40, 50)).astype(np.float32)
+    data[:5] = np.nan
+    write_test_map(infile, data=data)
+    outfile_root = str(tmp_path / "qa" / "histogram")
+
+    png_file = utilsQAMapPlots.plot_derived_histogram(
+        infile=infile, outfile_root=outfile_root, res_tag="1as")
+
+    assert png_file == outfile_root + ".png"
+    table = Table.read(outfile_root + ".ecsv")
+    valid = data[np.isfinite(data)]
+    # min(100, int(sqrt(N))) bins
+    assert len(table) == min(100, int(np.sqrt(valid.size)))
+    assert table["count"].sum() == valid.size
+    counts, edges = np.histogram(valid, bins=len(table))
+    np.testing.assert_array_equal(table["count"], counts)
+    np.testing.assert_allclose(table["bin_lo"], edges[:-1], rtol=1e-6)
+    assert table.meta["n_pixels"] == valid.size
+    assert table.meta["mean"] == float(np.nanmean(valid))
+    assert table.meta["median"] == float(np.nanmedian(valid))
+    assert table.meta["std"] == float(np.nanstd(valid))
+    assert table.meta["product_type"] == "moment_0"
+    assert table.meta["bunit"] == "K km/s"
+    assert table.meta["res_tag"] == "1as"
+
+    with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
+        utilsQAMapPlots.plot_derived_histogram(
+            infile=infile, outfile_root=outfile_root, overwrite=False)
+
+
+def test_plot_derived_histogram_mask_bins(tmp_path):
+    """Products whose type contains 'mask' use the bins [0, 1, 2]."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAMapPlots
+
+    infile = str(tmp_path / "gal_C1_co21_strict_mask.fits")
+    data = np.zeros((4, 5), dtype=np.float32)
+    data[1:3, 1:4] = 1.0
+    write_test_map(infile, data=data)
+    outfile_root = str(tmp_path / "qa" / "histogram")
+
+    utilsQAMapPlots.plot_derived_histogram(infile=infile, outfile_root=outfile_root)
+
+    table = Table.read(outfile_root + ".ecsv")
+    np.testing.assert_array_equal(table["bin_lo"], [0, 1])
+    np.testing.assert_array_equal(table["bin_hi"], [1, 2])
+    np.testing.assert_array_equal(table["count"], [14, 6])
+
+
+def test_plot_derived_histogram_all_nan_skipped(tmp_path):
+    """A map with no finite pixels is skipped (the original makes no plot)."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQA, utilsQAMapPlots
+
+    infile = str(tmp_path / "gal_C1_co21_broad_tpeak.fits")
+    write_test_map(infile, data=np.full((4, 5), np.nan))
+    outfile_root = str(tmp_path / "qa" / "histogram")
+
+    with pytest.raises(utilsQA.QACheckSkipped, match="No finite pixels"):
+        utilsQAMapPlots.plot_derived_histogram(infile=infile, outfile_root=outfile_root)
+    assert not os.path.exists(outfile_root + ".png")

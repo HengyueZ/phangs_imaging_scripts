@@ -105,6 +105,7 @@ QA_CHECKS = {
     # resolution, see QAHandler._task_qa_derived_maps
     'derived_maps': [
         ('image', utilsQAMapPlots.plot_derived_image),  # issue #20
+        ('histogram', utilsQAMapPlots.plot_derived_histogram),  # issue #21
     ],
 }
 
