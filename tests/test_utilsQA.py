@@ -71,19 +71,23 @@ def test_save_qa_plot_closes_figure_on_every_path(tmp_path, monkeypatch):
 
 
 def test_check_existing_qa_output(tmp_path):
-    """Both files present and no overwrite: skipped; otherwise the file names."""
+    """Both files present and overwrite=False: skipped; otherwise the file names."""
 
     from phangsPipeline import utilsQA
 
     root = str(tmp_path / "plot")
     assert utilsQA.check_existing_qa_output(outfile_root=None) == (None, None)
-    assert utilsQA.check_existing_qa_output(outfile_root=root) == (root + ".png", root + ".ecsv")
+    assert utilsQA.check_existing_qa_output(
+        outfile_root=root, overwrite=False) == (root + ".png", root + ".ecsv")
 
     # Only one of the two files: remade
     open(root + ".png", "w").close()
-    assert utilsQA.check_existing_qa_output(outfile_root=root) == (root + ".png", root + ".ecsv")
+    assert utilsQA.check_existing_qa_output(
+        outfile_root=root, overwrite=False) == (root + ".png", root + ".ecsv")
 
     open(root + ".ecsv", "w").close()
     with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
-        utilsQA.check_existing_qa_output(outfile_root=root)
-    assert utilsQA.check_existing_qa_output(outfile_root=root, overwrite=True)[0] == root + ".png"
+        utilsQA.check_existing_qa_output(outfile_root=root, overwrite=False)
+
+    # Default (overwrite=True): existing output is ignored
+    assert utilsQA.check_existing_qa_output(outfile_root=root)[0] == root + ".png"

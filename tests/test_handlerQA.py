@@ -223,7 +223,8 @@ def test_loop_qa_found_input(key_handler):
 
 
 def test_loop_qa_existing_output_skipped(key_handler):
-    """A second run without overwrite records the checks as skipped, not done."""
+    """A second run with overwrite=False records the checks as skipped, not done;
+    by default (overwrite=True) they are remade."""
 
     pytest.importorskip("matplotlib")
 
@@ -234,7 +235,7 @@ def test_loop_qa_existing_output_skipped(key_handler):
     qa_handler = _qa_handler(key_handler)
     qa_handler.loop_qa(do_imaging=True)
 
-    results = qa_handler.loop_qa(do_imaging=True)
+    results = qa_handler.loop_qa(do_imaging=True, overwrite=False)
     assert [(r["check"], r["status"]) for r in results] == [
         ("cube_statistics", "skipped"), ("beam_info", "skipped"), ("channel_maps", "skipped"),
         ("summary", "skipped")]
@@ -242,8 +243,8 @@ def test_loop_qa_existing_output_skipped(key_handler):
     assert results[2]["reason"].startswith("output exists")
     assert results[3]["reason"].startswith("output exists")
 
-    # overwrite remakes them
-    results = qa_handler.loop_qa(do_imaging=True, overwrite=True)
+    # The default remakes them
+    results = qa_handler.loop_qa(do_imaging=True)
     assert [r["status"] for r in results] == ["done", "skipped", "done", "done"]
 
 

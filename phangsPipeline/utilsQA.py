@@ -95,7 +95,7 @@ def get_qa_plot_filenames(outfile_root=None):
     return (png_file, table_file)
 
 
-def check_existing_qa_output(outfile_root=None, overwrite=False):
+def check_existing_qa_output(outfile_root=None, overwrite=True):
     """
     Check for existing output of a QA plot, before the plot function
     reads its input. This is the only existence check: save_qa_plot
@@ -105,7 +105,8 @@ def check_existing_qa_output(outfile_root=None, overwrite=False):
         outfile_root (str): Full path of the output files, without
             extension.
         overwrite (bool, optional): If True, existing output is
-            ignored (and later overwritten). Defaults to False.
+            ignored (and later overwritten). Defaults to True, as
+            in the QA handler.
 
     Returns:
         tuple: (png, table) file names, or (None, None) if

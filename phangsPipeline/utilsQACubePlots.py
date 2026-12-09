@@ -323,7 +323,7 @@ def plot_cube_statistics(
         outfile_root=None,
         stage=None,
         dpi=utilsQA.QA_DPI,
-        overwrite=False,
+        overwrite=True,
 ):
     """
     Plot the mean, RMS and maximum of each channel of a cube against
@@ -349,9 +349,11 @@ def plot_cube_statistics(
         stage (str): 'imaging' or 'postprocess'.
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
-        overwrite (bool, optional): If False and the outputs already
-            exist, raise utilsQA.QACheckSkipped (recorded as skipped by
-            the QA handler). Defaults to False.
+        overwrite (bool, optional): If True, existing outputs are
+            remade. If False and the outputs already exist, raise
+            utilsQA.QACheckSkipped (recorded as skipped by the QA
+            handler). Must be True to replace older plots. Defaults
+            to True.
 
     Returns:
         str: Name of the PNG file, or None if nothing was made
@@ -586,7 +588,7 @@ def plot_channel_maps(
         stage=None,
         n_channels=16,
         dpi=utilsQA.QA_DPI,
-        overwrite=False,
+        overwrite=True,
 ):
     """
     Plot up to n_channels channel maps of a cube on a 4-column grid,
@@ -615,9 +617,11 @@ def plot_channel_maps(
             plot. Defaults to 16, as in the original package.
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
-        overwrite (bool, optional): If False and the outputs already
-            exist, raise utilsQA.QACheckSkipped (recorded as skipped by
-            the QA handler). Defaults to False.
+        overwrite (bool, optional): If True, existing outputs are
+            remade. If False and the outputs already exist, raise
+            utilsQA.QACheckSkipped (recorded as skipped by the QA
+            handler). Must be True to replace older plots. Defaults
+            to True.
 
     Returns:
         str: Name of the PNG file, or None if nothing was made
@@ -751,7 +755,7 @@ def plot_beam_info(
         stage=None,
         res_tag=None,
         dpi=utilsQA.QA_DPI,
-        overwrite=False,
+        overwrite=True,
 ):
     """
     Plot the beam as an ellipse, with the beam size and position
@@ -790,9 +794,11 @@ def plot_beam_info(
             for the native resolution. Stored in the table metadata.
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
-        overwrite (bool, optional): If False and the outputs already
-            exist, raise utilsQA.QACheckSkipped (recorded as skipped by
-            the QA handler). Defaults to False.
+        overwrite (bool, optional): If True, existing outputs are
+            remade. If False and the outputs already exist, raise
+            utilsQA.QACheckSkipped (recorded as skipped by the QA
+            handler). Must be True to replace older plots. Defaults
+            to True.
 
     Returns:
         str: Name of the PNG file, or None if nothing was made
@@ -1146,7 +1152,7 @@ def plot_summary(
         outfile_root=None,
         stage=None,
         dpi=utilsQA.QA_DPI,
-        overwrite=False,
+        overwrite=True,
 ):
     """
     Plot a text-only summary of a cube: header values and the
@@ -1172,9 +1178,11 @@ def plot_summary(
         stage (str): 'imaging' or 'postprocess'.
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
-        overwrite (bool, optional): If False and the outputs already
-            exist, raise utilsQA.QACheckSkipped (recorded as skipped by
-            the QA handler). Defaults to False.
+        overwrite (bool, optional): If True, existing outputs are
+            remade. If False and the outputs already exist, raise
+            utilsQA.QACheckSkipped (recorded as skipped by the QA
+            handler). Must be True to replace older plots. Defaults
+            to True.
 
     Returns:
         str: Name of the PNG file, or None if nothing was made

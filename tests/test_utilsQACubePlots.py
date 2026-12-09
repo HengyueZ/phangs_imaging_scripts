@@ -33,18 +33,19 @@ def test_plot_cube_statistics_postprocess(tmp_path):
     # All-NaN channel gives NaN, not an error
     assert np.isnan(table["max"][2])
 
-    # Existing output is kept, and the check is skipped, unless overwrite is set
+    # With overwrite=False, existing output is kept and the check is skipped
     from phangsPipeline import utilsQA
     mtime = os.path.getmtime(outfile_root + ".ecsv")
     with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
         utilsQACubePlots.plot_cube_statistics(
-            infile=infile, outfile_root=outfile_root, stage="postprocess")
+            infile=infile, outfile_root=outfile_root, stage="postprocess",
+            overwrite=False)
     assert os.path.getmtime(outfile_root + ".ecsv") == mtime
 
+    # By default (overwrite=True) it is remade
     os.utime(outfile_root + ".ecsv", (mtime - 100, mtime - 100))
     assert utilsQACubePlots.plot_cube_statistics(
-        infile=infile, outfile_root=outfile_root, stage="postprocess",
-        overwrite=True) == png_file
+        infile=infile, outfile_root=outfile_root, stage="postprocess") == png_file
     assert os.path.getmtime(outfile_root + ".ecsv") > mtime - 100
 
 
@@ -438,13 +439,14 @@ def test_plot_summary_existing_output_skipped(tmp_path):
     os.utime(outfile_root + ".ecsv", (0, 0))
 
     with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
-        utilsQACubePlots.plot_summary(infile=infile, outfile_root=outfile_root, stage="imaging")
+        utilsQACubePlots.plot_summary(infile=infile, outfile_root=outfile_root, stage="imaging",
+                                      overwrite=False)
     assert os.path.getmtime(png_file) == 0
     assert os.path.getmtime(outfile_root + ".ecsv") == 0
 
-    # overwrite remakes them
+    # By default (overwrite=True) they are remade
     assert utilsQACubePlots.plot_summary(
-        infile=infile, outfile_root=outfile_root, stage="imaging", overwrite=True) == png_file
+        infile=infile, outfile_root=outfile_root, stage="imaging") == png_file
     assert os.path.getmtime(png_file) > 0
 
 

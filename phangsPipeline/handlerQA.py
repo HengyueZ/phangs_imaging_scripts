@@ -20,12 +20,19 @@ Output file names:
     {qa_root}/{dir}/{stage}/{target}_{config}_{product}/{plot}.ecsv
 
 where {dir} is the target's directory from the dir_key file (as for
-the other stages, e.g. ngc3627 for the target ngc3627_1), stage is one of 'imaging', 'postprocess' or 'derived', and the
-.ecsv file is an astropy Table of the data that were plotted. The
+the other stages, e.g. ngc3627 for the target ngc3627_1), stage is
+one of 'imaging', 'postprocess' or 'derived', and the .ecsv file is an astropy Table of the data that were plotted. The
 derived QA is run once per resolution, at the native resolution and
 at each angular and physical resolution in the derived keys (as in
 handlerDerived), and the directory name then ends in _{res_tag},
 e.g. {target}_{config}_{product}_0p5as.
+
+Existing QA plots are remade by default (overwrite = True), because
+the QA is usually re-run after the products have changed. With
+overwrite = False, plots whose PNG and ECSV both exist are kept and
+recorded as skipped ("output exists"); this is faster, but the kept
+plots may describe older versions of the products. Use
+overwrite = True to replace older plots.
 
 This module is pure Python and does not require CASA.
 
@@ -59,6 +66,10 @@ logger = logging.getLogger(__name__)
 # with infile, outfile_root ({outdir}/{check name}), stage and
 # overwrite, and for the derived stage also res_tag. A ported plot is
 # added by adding it to the lists here.
+#
+# The lists hold the function objects, taken when this module is
+# imported, so a test that replaces a plot function must patch
+# QA_CHECKS (e.g. with monkeypatch.setitem), not utilsQACubePlots.
 #
 # For the derived stage the original package makes beam_info for every
 # 2D derived map; here it is made once per resolution, from the cube at
@@ -121,7 +132,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             do_derived: bool = False,
             imaging_method: str = 'tclean',
             make_directories: bool = True,
-            overwrite: bool = False,
+            overwrite: bool = True,
     ):
         """
         Loops over the full set of targets, spectral products and
@@ -144,8 +155,11 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 in the imaging and postprocessing. Defaults to 'tclean'.
             make_directories (bool, optional): If True, will make the
                 directories if they don't already exist. Defaults to True.
-            overwrite (bool, optional): If True, will overwrite existing
-                QA plots. Defaults to False.
+            overwrite (bool, optional): If True, existing QA plots are
+                remade. If False, plots whose PNG and ECSV both exist
+                are kept and recorded as skipped ("output exists"),
+                even if the products have changed since. Must be True
+                to replace older plots. Defaults to True.
         """
 
         if do_all:
@@ -544,7 +558,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             res_tag=None,
             infile=None,
             outdir=None,
-            overwrite=False,
+            overwrite=True,
     ):
         """
         Run all QA checks of a pipeline stage (QA_CHECKS[stage]) on
@@ -643,7 +657,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             config=None,
             product=None,
             imaging_method='tclean',
-            overwrite=False,
+            overwrite=True,
     ):
         """
         Run the QA on the imaging products for one target, config and
@@ -682,7 +696,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             target=None,
             config=None,
             product=None,
-            overwrite=False,
+            overwrite=True,
     ):
         """
         Run the QA on the postprocessed products for one target,
@@ -720,7 +734,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             config=None,
             product=None,
             res_tag=None,
-            overwrite=False,
+            overwrite=True,
     ):
         """
         Run the QA on the derived products for one target, config,
