@@ -477,7 +477,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             'config': config,
             'product': product,
             'res_tag': res_tag,
-            'map': derived_map,
+            'derived_map': derived_map,
             'check': check,
             'status': status,
             'reason': reason,
@@ -505,8 +505,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         """
         Return the list of QA results of the last loop_qa call (or
         of the task_qa_* calls since then), one dict per check with
-        stage, target, config, product, res_tag, map (the derived
-        map, or None), check, status
+        stage, target, config, product, res_tag, derived_map (the
+        derived map, or None), check, status
         ('done', 'skipped' or 'failed'), reason and outfile.
         """
         return (self._qa_results)
@@ -843,7 +843,9 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         moment list of the derived key, in that order, with file name
         {momentroot}{ext}.fits as written by handlerDerived (e.g.
         ('broad_mom0', 'ngc1097_12m+7m+tp_co21_1as_broad_mom0.fits')),
-        then the noise cube ('noise').
+        then the noise cube ('noise'). A moment without a file
+        extension in the moment key gets file name None, so that the
+        loop can report it as failed.
 
         The original package selects the maps by file name pattern
         (QAModule.can_handle in modules/derived/qa_module.py: moment
@@ -866,7 +868,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         for this_mom in moment_list:
             mom_params = self._kh.get_params_for_moment(this_mom)
             if mom_params is None or 'ext' not in mom_params:
-                logger.error("No file extension for moment " + str(this_mom) + " in the moment key.")
+                map_list.append((str(this_mom), None))
                 continue
             ext = mom_params['ext']
             map_list.append((ext.lstrip('_'), fname_dict['derived_momentroot'] + ext + '.fits'))
@@ -889,7 +891,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         on each map of one target, config, product and resolution
         (see _get_derived_map_list), each written to its own output
         directory (see _get_qa_outdir). A missing map is recorded as
-        skipped.
+        skipped, a moment without a file extension in the moment key
+        as failed.
         """
 
         stage = 'derived'
@@ -900,6 +903,15 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             target=target, config=config, product=product, res_tag=res_tag)
 
         for this_map, input_file in map_list:
+
+            if input_file is None:
+                self._record_qa_result(
+                    stage=stage, target=target, config=config, product=product,
+                    res_tag=res_tag, check='all', status='failed',
+                    reason='no file extension for moment ' + this_map
+                    + ' in the moment key',
+                    derived_map=this_map)
+                continue
 
             if not os.path.isfile(indir + input_file):
                 self._record_qa_result(

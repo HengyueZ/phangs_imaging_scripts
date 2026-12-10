@@ -304,7 +304,7 @@ def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
     # 1as is missing on disk (e.g. finer than the native beam) and is skipped.
     # The key set has no moments, so the only derived map is the noise cube,
     # which is missing at each resolution whose cube exists.
-    assert [(r["res_tag"], r["map"], r["check"], r["status"]) for r in results] == [
+    assert [(r["res_tag"], r["derived_map"], r["check"], r["status"]) for r in results] == [
         (None, None, "beam_info", "done"),
         (None, "noise", "all", "skipped"),
         ("0p5as", None, "beam_info", "done"),
@@ -348,6 +348,33 @@ def test_get_derived_map_list(key_handler, monkeypatch):
     ]
 
 
+def test_derived_moment_without_ext_failed(key_handler, monkeypatch):
+    """A moment without a file extension in the moment key is reported
+    as failed, not dropped."""
+
+    moments = {"broadmom0": {"ext": "_broad_mom0"}, "badmom": {}}
+    monkeypatch.setattr(key_handler, "get_moment_list",
+                        lambda config=None, product=None: list(moments))
+    monkeypatch.setattr(key_handler, "get_params_for_moment",
+                        lambda moment=None: moments.get(moment))
+
+    qa = _qa_handler(key_handler)
+    map_list = qa._get_derived_map_list(
+        target=_TARGET, config=_CONFIG, product=_PRODUCT, res_tag="1as")
+    assert map_list[1] == ("badmom", None)
+
+    derived_dir = key_handler.get_derived_dir_for_target(target=_TARGET)
+    os.makedirs(derived_dir, exist_ok=True)
+    qa._task_qa_derived_maps(target=_TARGET, config=_CONFIG, product=_PRODUCT,
+                             res_tag="1as", indir=derived_dir)
+
+    assert [(r["derived_map"], r["check"], r["status"]) for r in qa.get_results()] == [
+        ("broad_mom0", "all", "skipped"),
+        ("badmom", "all", "failed"),
+        ("noise", "all", "skipped"),
+    ]
+
+
 def test_loop_qa_derived_maps(key_handler, monkeypatch):
     """Each derived map at each resolution gets its own output directory;
     missing maps are skipped."""
@@ -373,7 +400,7 @@ def test_loop_qa_derived_maps(key_handler, monkeypatch):
 
     results = _qa_handler(key_handler).loop_qa(do_derived=True)
 
-    assert [(r["res_tag"], r["map"], r["check"], r["status"]) for r in results] == [
+    assert [(r["res_tag"], r["derived_map"], r["check"], r["status"]) for r in results] == [
         (None, None, "beam_info", "done"),
         (None, "broad_mom0", "image", "done"),
         (None, "broad_mom0", "histogram", "done"),

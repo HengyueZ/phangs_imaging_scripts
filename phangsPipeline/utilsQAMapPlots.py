@@ -24,8 +24,10 @@ Example:
 
     infile = 'ngc1097_12m+7m+tp_co21_1as_broad_mom0.fits'
     qamp.plot_derived_image(infile=infile, outfile_root='/path/to/qa/image')
-    qamp.plot_derived_histogram(infile=infile, outfile_root='/path/to/qa/histogram')
-    qamp.plot_derived_summary(infile=infile, outfile_root='/path/to/qa/derived_summary')
+    qamp.plot_derived_histogram(infile=infile,
+                                outfile_root='/path/to/qa/histogram')
+    qamp.plot_derived_summary(infile=infile,
+                              outfile_root='/path/to/qa/derived_summary')
 """
 
 import logging
