@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed regression in get_ghz_range_for_line (#409).
 - Remove obsolete keywords so legacy singledish pipeline works again (#410).
 - ``ImagingChunkedHandler`` skips linear mosaic targets rather than crashing (#413).
+- QA plots of the derived maps (bugs of the original package): the product type of the 12.5 km/s peak-intensity maps and the pipeline masks, the beam minor axis in the summary (was 0), and the image of a map without a celestial WCS.
 
 ### Dependencies
 - Bump actions/upload-artifact from 6 to 7 (#313).
