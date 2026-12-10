@@ -27,6 +27,14 @@ at each angular and physical resolution in the derived keys (as in
 handlerDerived), and the directory name then ends in _{res_tag},
 e.g. {target}_{config}_{product}_0p5as.
 
+The derived maps (the moment maps in the moment key and the noise
+cube) are checked one by one at each resolution, each in its own
+directory named after the map:
+    {qa_root}/{dir}/derived/{target}_{config}_{product}[_{res_tag}]_{map}/{plot}.png
+e.g. ngc1097_12m+7m+tp_co21_1as_broad_mom0/image.png, where {map} is
+the moment's file extension without the leading underscore (from the
+moment key) or 'noise'.
+
 Existing QA plots are remade by default (overwrite = True), because
 the QA is usually re-run after the products have changed. With
 overwrite = False, plots whose PNG and ECSV both exist are kept and
@@ -58,6 +66,7 @@ from . import handlerTemplate
 from . import utilsFilenames
 from . import utilsQA
 from . import utilsQACubePlots
+from . import utilsQAMapPlots
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +100,13 @@ QA_CHECKS = {
     ],
     'derived': [
         ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
+    ],
+    # Run on each derived map (moment maps and the noise cube) at each
+    # resolution, see QAHandler._task_qa_derived_maps
+    'derived_maps': [
+        ('image', utilsQAMapPlots.plot_derived_image),  # issue #20
+        ('histogram', utilsQAMapPlots.plot_derived_histogram),  # issue #21
+        ('derived_summary', utilsQAMapPlots.plot_derived_summary),  # issue #22
     ],
 }
 
@@ -377,6 +393,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             ext='broadmask',
             casa=False)
 
+        # Root of the moment map names, as handlerDerived's
+        # 'momentroot': the maps are {momentroot}{ext}.fits, with ext
+        # from the moment key (e.g. _broad_mom0)
+
+        fname_dict['derived_momentroot'] = fname_dict['derived_cube'].replace('.fits', '')
+
         # &%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%
         # Return
         # &%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%
@@ -390,6 +412,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             product=None,
             stage=None,
             res_tag=None,
+            derived_map=None,
     ):
         """
         Return the QA output directory for a target, config, product
@@ -400,6 +423,10 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         or, for a derived product at a resolution res_tag,
 
         {qa_root}/{dir}/{stage}/{target}_{config}_{product}_{res_tag}/
+
+        and, for a derived map (derived_map, e.g. 'broad_mom0'),
+
+        {qa_root}/{dir}/{stage}/{target}_{config}_{product}[_{res_tag}]_{derived_map}/
 
         where {dir} is the target's directory from the dir_key file
         (see KeyHandler.get_qa_dir_for_target).
@@ -412,7 +439,11 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         fname_dict = self._fname_dict(
             target=target, config=config, product=product, res_tag=res_tag)
 
-        outdir = os.path.abspath(qa_dir) + '/' + stage + '/' + fname_dict['qa_stem'] + '/'
+        qa_stem = fname_dict['qa_stem']
+        if derived_map is not None:
+            qa_stem += '_' + derived_map
+
+        outdir = os.path.abspath(qa_dir) + '/' + stage + '/' + qa_stem + '/'
 
         return (outdir)
 
@@ -431,10 +462,13 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             status=None,
             reason='',
             outfile=None,
+            derived_map=None,
     ):
         """
         Append the outcome of one QA check to the results list.
-        Status is 'done', 'skipped' or 'failed'.
+        Status is 'done', 'skipped' or 'failed'. derived_map names
+        the derived map (e.g. 'broad_mom0'), None for the checks of
+        a whole cube.
         """
 
         result = {
@@ -443,6 +477,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             'config': config,
             'product': product,
             'res_tag': res_tag,
+            'derived_map': derived_map,
             'check': check,
             'status': status,
             'reason': reason,
@@ -456,6 +491,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         where = str(stage) + ' ' + str(target) + ' ' + str(config) + ' ' + str(product)
         if res_tag is not None:
             where += ' ' + str(res_tag)
+        if derived_map is not None:
+            where += ' ' + str(derived_map)
 
         if status == 'done':
             logger.info("QA " + str(check) + " (" + where + "): done " + str(outfile))
@@ -468,7 +505,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         """
         Return the list of QA results of the last loop_qa call (or
         of the task_qa_* calls since then), one dict per check with
-        stage, target, config, product, res_tag, check, status
+        stage, target, config, product, res_tag, derived_map (the
+        derived map, or None), check, status
         ('done', 'skipped' or 'failed'), reason and outfile.
         """
         return (self._qa_results)
@@ -501,6 +539,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             check=None,
             function=None,
             function_kwargs=None,
+            derived_map=None,
     ):
         """
         Run one QA check, catching any exception so that one failing
@@ -516,7 +555,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if self._dry_run:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                res_tag=res_tag, check=check, status='skipped', reason='dry run')
+                res_tag=res_tag, check=check, status='skipped', reason='dry run',
+                derived_map=derived_map)
             return (None)
 
         try:
@@ -528,24 +568,28 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             # beam in the header). Not an error.
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                res_tag=res_tag, check=check, status='skipped', reason=str(e))
+                res_tag=res_tag, check=check, status='skipped', reason=str(e),
+                derived_map=derived_map)
             return (None)
         except Exception as e:
             logger.exception("QA check " + str(check) + " failed.")
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                res_tag=res_tag, check=check, status='failed', reason=repr(e))
+                res_tag=res_tag, check=check, status='failed', reason=repr(e),
+                derived_map=derived_map)
             return (None)
 
         if outfile is None:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                res_tag=res_tag, check=check, status='failed', reason='no output made, see log')
+                res_tag=res_tag, check=check, status='failed', reason='no output made, see log',
+                derived_map=derived_map)
             return (None)
 
         self._record_qa_result(
             stage=stage, target=target, config=config, product=product,
-            res_tag=res_tag, check=check, status='done', outfile=outfile)
+            res_tag=res_tag, check=check, status='done', outfile=outfile,
+            derived_map=derived_map)
 
         return (outfile)
 
@@ -559,13 +603,21 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             infile=None,
             outdir=None,
             overwrite=True,
+            checks=None,
+            derived_map=None,
     ):
         """
         Run all QA checks of a pipeline stage (QA_CHECKS[stage]) on
-        one input file, in order, each through _run_qa_check.
+        one input file, in order, each through _run_qa_check. checks
+        selects another list of QA_CHECKS (e.g. 'derived_maps', run
+        on one derived map, named by derived_map); the functions are
+        still called with the stage.
         """
 
-        for check, function in QA_CHECKS[stage]:
+        if checks is None:
+            checks = stage
+
+        for check, function in QA_CHECKS[checks]:
 
             function_kwargs = {
                 'infile': infile,
@@ -579,7 +631,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             self._run_qa_check(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, function=function,
-                function_kwargs=function_kwargs)
+                function_kwargs=function_kwargs, derived_map=derived_map)
 
         return (None)
 
@@ -739,7 +791,10 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         """
         Run the QA on the derived products for one target, config,
         product and resolution (res_tag, None for the native
-        resolution).
+        resolution): first the checks of the cube at this
+        resolution, then those of each derived map (see
+        _task_qa_derived_maps). If the cube is missing, the
+        resolution is skipped, maps included.
         """
 
         stage = 'derived'
@@ -759,12 +814,131 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if outdir is None:
             return (None)
 
-        # Run the QA checks of this stage (QA_CHECKS)
+        # Run the QA checks of this stage (QA_CHECKS) on the cube
 
         self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
             res_tag=res_tag,
             infile=os.path.abspath(indir) + '/' + input_file,
             outdir=outdir, overwrite=overwrite)
+
+        # Then the checks of each derived map at this resolution
+
+        self._task_qa_derived_maps(
+            target=target, config=config, product=product,
+            res_tag=res_tag, indir=indir, overwrite=overwrite)
+
+        return (None)
+
+    def _get_derived_map_list(
+            self,
+            config=None,
+            product=None,
+            res_tag=None,
+            target=None,
+    ):
+        """
+        Return the derived maps checked by the QA at one resolution,
+        as a list of (map name, file name): first each moment in the
+        moment list of the derived key, in that order, with file name
+        {momentroot}{ext}.fits as written by handlerDerived (e.g.
+        ('broad_mom0', 'ngc1097_12m+7m+tp_co21_1as_broad_mom0.fits')),
+        then the noise cube ('noise'). A moment without a file
+        extension in the moment key gets file name None, so that the
+        loop can report it as failed.
+
+        The original package selects the maps by file name pattern
+        (QAModule.can_handle in modules/derived/qa_module.py: moment
+        maps, peak intensity, equivalent width, noise and masks);
+        here they come from the keys. The error maps (ext_error) are
+        not checked, as in the original. The masks are not checked:
+        the pipeline mask names do not match the original's '_mask'
+        pattern.
+        """
+
+        fname_dict = self._fname_dict(
+            target=target, config=config, product=product, res_tag=res_tag)
+
+        map_list = []
+
+        moment_list = self._kh.get_moment_list(config=config, product=product)
+        if moment_list is None:
+            moment_list = []
+
+        for this_mom in moment_list:
+            mom_params = self._kh.get_params_for_moment(this_mom)
+            if mom_params is None or 'ext' not in mom_params:
+                map_list.append((str(this_mom), None))
+                continue
+            ext = mom_params['ext']
+            map_list.append((ext.lstrip('_'), fname_dict['derived_momentroot'] + ext + '.fits'))
+
+        map_list.append(('noise', fname_dict['derived_noise']))
+
+        return (map_list)
+
+    def _task_qa_derived_maps(
+            self,
+            target=None,
+            config=None,
+            product=None,
+            res_tag=None,
+            indir=None,
+            overwrite=True,
+    ):
+        """
+        Run the QA checks of the derived maps (QA_CHECKS['derived_maps'])
+        on each map of one target, config, product and resolution
+        (see _get_derived_map_list), each written to its own output
+        directory (see _get_qa_outdir). A missing map is recorded as
+        skipped, a moment without a file extension in the moment key
+        as failed.
+        """
+
+        stage = 'derived'
+
+        indir = os.path.abspath(indir) + '/'
+
+        map_list = self._get_derived_map_list(
+            target=target, config=config, product=product, res_tag=res_tag)
+
+        for this_map, input_file in map_list:
+
+            if input_file is None:
+                self._record_qa_result(
+                    stage=stage, target=target, config=config, product=product,
+                    res_tag=res_tag, check='all', status='failed',
+                    reason='no file extension for moment ' + this_map
+                    + ' in the moment key',
+                    derived_map=this_map)
+                continue
+
+            if not os.path.isfile(indir + input_file):
+                self._record_qa_result(
+                    stage=stage, target=target, config=config, product=product,
+                    res_tag=res_tag, check='all', status='skipped',
+                    reason='missing input ' + indir + input_file,
+                    derived_map=this_map)
+                continue
+
+            outdir = self._get_qa_outdir(
+                target=target, config=config, product=product, stage=stage,
+                res_tag=res_tag, derived_map=this_map)
+            if outdir is None:
+                self._record_qa_result(
+                    stage=stage, target=target, config=config, product=product,
+                    res_tag=res_tag, check='all', status='skipped',
+                    reason='no qa directory for target', derived_map=this_map)
+                continue
+
+            if not self._dry_run:
+                if not os.path.isdir(outdir):
+                    os.makedirs(outdir)
+
+            self._run_qa_checks(
+                stage=stage, target=target, config=config, product=product,
+                res_tag=res_tag, infile=indir + input_file,
+                outdir=outdir, overwrite=overwrite,
+                checks='derived_maps', derived_map=this_map)
 
         return (None)
