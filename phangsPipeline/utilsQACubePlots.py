@@ -239,14 +239,21 @@ def get_beam_info(infile=None):
           BMAJ keyword) has no beam here (issue #8).
         - A missing or non-positive BMAJ/BMIN gives 0.
 
+    Fixed in issue #7: the pixel size comes from the celestial WCS
+    (astropy proj_plane_pixel_scales, as in scCubeRoutines), so a
+    header with a CD matrix instead of CDELT1/CDELT2 works. The
+    original reads CDELT1/CDELT2 and sets them to 0 if missing.
+
     Args:
         infile (str): Name of the FITS file.
 
     Returns:
-        dict: bmaj_arcsec, bmin_arcsec, bpa_deg, cdelt1_deg, cdelt2_deg,
-        or None (with an error logged) if infile is None or the file
-        does not exist. A header without beam gives 0 (see above); the
-        caller decides whether that means the check is skipped.
+        dict: bmaj_arcsec, bmin_arcsec, bpa_deg, and pix1_arcsec,
+        pix2_arcsec (pixel size along the two celestial axes, NaN if
+        the header has no celestial WCS), or None (with an error
+        logged) if infile is None or the file does not exist. A header
+        without beam gives 0 (see above); the caller decides whether
+        that means the check is skipped.
 
     Raises:
         OSError: if the file exists but is not a readable FITS file
@@ -269,47 +276,86 @@ def get_beam_info(infile=None):
     bmin = header.get('BMIN', 0.0)
     bpa = header.get('BPA', 0.0)
 
+    pix1_arcsec, pix2_arcsec = get_pixel_scales_arcsec(header=header)
+
     beam_info = {
         'bmaj_arcsec': bmaj * 3600.0 if bmaj > 0 else 0.0,
         'bmin_arcsec': bmin * 3600.0 if bmin > 0 else 0.0,
         'bpa_deg': bpa,
-        'cdelt1_deg': header.get('CDELT1', 0.0),
-        'cdelt2_deg': header.get('CDELT2', 0.0),
+        'pix1_arcsec': pix1_arcsec,
+        'pix2_arcsec': pix2_arcsec,
     }
 
     return (beam_info)
 
 
+def get_pixel_scales_arcsec(header=None):
+    """
+    Pixel size along the two celestial axes, in arcsec, from the
+    celestial WCS of a header (astropy proj_plane_pixel_scales, which
+    handles CDELT as well as CD and PC matrices).
+
+    Added in issue #7.
+
+    Args:
+        header (astropy.io.fits.Header): Header of the cube or map.
+
+    Returns:
+        tuple: (pix1_arcsec, pix2_arcsec), or (NaN, NaN) if the header
+        has no celestial WCS.
+    """
+
+    from astropy.wcs import WCS
+    from astropy.wcs.utils import proj_plane_pixel_scales
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            wcs_cel = WCS(header).celestial
+            if not wcs_cel.has_celestial:
+                return (np.nan, np.nan)
+            scales = proj_plane_pixel_scales(wcs_cel)
+    except Exception as e:
+        logger.warning("Could not read the celestial WCS: " + str(e))
+        return (np.nan, np.nan)
+
+    return (float(scales[0] * 3600.0), float(scales[1] * 3600.0))
+
+
 def compute_beam_area_pix(
         bmaj_arcsec=None,
         bmin_arcsec=None,
-        cdelt1_deg=None,
-        cdelt2_deg=None,
+        pix1_arcsec=None,
+        pix2_arcsec=None,
 ):
     """
     Area of a Gaussian beam, pi * bmaj * bmin / (4 ln 2), in pixels.
 
     Ported from plot_beam_info in Daizhong Liu's
-    modules/imaging/imaging_plots.py, with the same arithmetic so
-    that the numbers match exactly.
+    modules/imaging/imaging_plots.py, with the same formula.
 
-    Note kept from the original (QA port, issue #6; not changed,
-    issue #7): if the header has no CDELT1/CDELT2 (e.g. only a CD
-    matrix), get_beam_info returns 0 for them, as the original does,
-    and the area is inf.
+    Fixed in issue #7: the pixel size is passed in arcsec, from the
+    celestial WCS (see get_pixel_scales_arcsec). Without a pixel size
+    (NaN or 0) the area is NaN; the original gives inf when the
+    header has no CDELT1/CDELT2.
 
     Args:
         bmaj_arcsec (float): Beam major axis (FWHM) in arcsec.
         bmin_arcsec (float): Beam minor axis (FWHM) in arcsec.
-        cdelt1_deg (float): Pixel size along axis 1 in degrees.
-        cdelt2_deg (float): Pixel size along axis 2 in degrees.
+        pix1_arcsec (float): Pixel size along axis 1 in arcsec.
+        pix2_arcsec (float): Pixel size along axis 2 in arcsec.
 
     Returns:
-        float: Beam area in pixels.
+        float: Beam area in pixels, or NaN if the pixel size is not
+        known.
     """
 
+    pix_area = abs(pix1_arcsec) * abs(pix2_arcsec)
+    if not np.isfinite(pix_area) or pix_area <= 0:
+        return (np.nan)
+
     beam_area = np.pi * bmaj_arcsec * bmin_arcsec / (4 * np.log(2))
-    beam_area_pix = beam_area / (abs(cdelt1_deg * 3600) * abs(cdelt2_deg * 3600))
+    beam_area_pix = beam_area / pix_area
 
     return (beam_area_pix)
 
@@ -773,16 +819,28 @@ def plot_beam_info(
     on the derived cube at that resolution, whose beam the moment
     maps inherit (QA port deviation, issue #6).
 
-    Notes kept from the original (QA port, issue #6; not changed):
-        - The ellipse (width BMIN, height BMAJ, in arcsec) is centred
-          at (0.5, 0.5) on fixed 0-1 axes labelled "Offset (arcsec)",
-          so beams larger than about 1 arcsec run off the panel
-          (issue #7).
-        - The imaging text box ends its lines with an escaped
-          backslash-n, so it shows a literal backslash-n and the
-          lines run together (issue #7).
-        - The ellipse is drawn with angle = -BPA (issue #9).
-        - Per-channel beams are not supported (issue #8).
+    Fixed in issues #7 and #9 (bugs of the original, kept in the
+    port of issue #6):
+        - The ellipse is centred at (0, 0) and the axes span
+          +-0.75 BMAJ, so beams of any size fit. The original centres
+          it at (0.5, 0.5) on fixed 0-1 axes, so beams larger than
+          about 1 arcsec run off the panel.
+        - The axes are sky offsets, RA offset (east to the left) and
+          Dec offset (north up), and the ellipse follows the FITS
+          convention: BPA is the angle of the major axis from north
+          towards east, i.e. counter-clockwise on the plot, as in
+          radio_beam.Beam.ellipse_to_plot. The original draws it
+          with angle = -BPA on unlabelled "Offset" axes, so an
+          elongated beam appears mirrored (issue #9).
+        - The imaging text box uses real line breaks. The original
+          ends its lines with an escaped backslash-n, so it shows a
+          literal backslash-n and the lines run together.
+        - The beam area in pixels uses the pixel size from the
+          celestial WCS, and is left out if there is none (see
+          compute_beam_area_pix).
+
+    Note kept from the original (QA port, issue #6; not changed):
+    per-channel beams are not supported (issue #8).
 
     Args:
         infile (str): Name of the FITS file.
@@ -814,9 +872,9 @@ def plot_beam_info(
         {outfile_root}.png
         {outfile_root}.ecsv, an astropy Table with one row and columns
         bmaj_arcsec, bmin_arcsec, bpa_deg, and for the imaging stage
-        also beam_area_pix. The stage and input file, and for the
-        derived stage the resolution tag (res_tag, None for native),
-        are stored in the table metadata.
+        also beam_area_pix (NaN without a celestial WCS). The stage
+        and input file, and for the derived stage the resolution tag
+        (res_tag, None for native), are stored in the table metadata.
     """
 
     if stage not in BEAM_INFO_STAGES:
@@ -861,18 +919,26 @@ def plot_beam_info(
 
         saved = False
         try:
-            beam = Ellipse((0.5, 0.5), width=bmin, height=bmaj, angle=-bpa,
+            # x is the RA offset (east positive, plotted to the left),
+            # y the Dec offset (north up). BPA is measured from north
+            # towards east, so the major axis is at 90 - BPA degrees
+            # from the +x (east) axis (issue #9)
+
+            beam = Ellipse((0.0, 0.0), width=bmaj, height=bmin, angle=90.0 - bpa,
                            facecolor='gray', edgecolor='black', linewidth=2,
                            alpha=0.5)
 
             ax.add_patch(beam)
 
-            ax.set_xlim(0, 1)
-            ax.set_ylim(0, 1)
+            # Axes from the beam size, east to the left (issue #7)
+
+            half_width = 0.75 * bmaj
+            ax.set_xlim(half_width, -half_width)
+            ax.set_ylim(-half_width, half_width)
             ax.set_aspect('equal')
 
-            ax.set_xlabel('Offset (arcsec)')
-            ax.set_ylabel('Offset (arcsec)')
+            ax.set_xlabel('RA offset (arcsec, east to the left)')
+            ax.set_ylabel('Dec offset (arcsec)')
             ax.set_title('Beam Shape\nBmajor=%.3f", Bminor=%.3f", PA=%.1f\u00b0' % (bmaj, bmin, bpa))
 
             columns = {
@@ -885,15 +951,14 @@ def plot_beam_info(
 
                 beam_area_pix = compute_beam_area_pix(
                     bmaj_arcsec=bmaj, bmin_arcsec=bmin,
-                    cdelt1_deg=beam_info['cdelt1_deg'],
-                    cdelt2_deg=beam_info['cdelt2_deg'])
+                    pix1_arcsec=beam_info['pix1_arcsec'],
+                    pix2_arcsec=beam_info['pix2_arcsec'])
 
-                # The escaped '\\n' is kept from the original (issue #7)
-
-                stats_text = 'Beam major: %.3f"\\n' % bmaj
-                stats_text += 'Beam minor: %.3f"\\n' % bmin
-                stats_text += 'Beam PA: %.1f\u00b0\\n' % bpa
-                stats_text += 'Beam area: %.1f pix' % beam_area_pix
+                stats_text = 'Beam major: %.3f"\n' % bmaj
+                stats_text += 'Beam minor: %.3f"\n' % bmin
+                stats_text += 'Beam PA: %.1f\u00b0' % bpa
+                if np.isfinite(beam_area_pix):
+                    stats_text += '\nBeam area: %.1f pix' % beam_area_pix
 
                 columns['beam_area_pix'] = [beam_area_pix]
 

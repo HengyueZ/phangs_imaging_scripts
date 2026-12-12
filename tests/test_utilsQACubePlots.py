@@ -128,7 +128,7 @@ def test_plot_channel_maps(tmp_path):
 
 
 def test_plot_beam_info_imaging(tmp_path):
-    """Beam values and the imaging-only beam area match the original arithmetic."""
+    """Beam values and the imaging-only beam area (pixel size from the WCS, #7)."""
 
     pytest.importorskip("matplotlib")
     from phangsPipeline import utilsQACubePlots
@@ -155,7 +155,8 @@ def test_plot_beam_info_imaging(tmp_path):
     assert table["bmin_arcsec"][0] == bmin * 3600.0
     assert table["bpa_deg"][0] == bpa
     beam_area = np.pi * (bmaj * 3600.0) * (bmin * 3600.0) / (4 * np.log(2))
-    assert table["beam_area_pix"][0] == beam_area / (abs(cdelt1 * 3600) * abs(cdelt2 * 3600))
+    assert table["beam_area_pix"][0] == pytest.approx(
+        beam_area / (abs(cdelt1 * 3600) * abs(cdelt2 * 3600)), rel=1e-12)
     assert table.meta["stage"] == "imaging"
 
 
@@ -182,15 +183,153 @@ def test_plot_beam_info_postprocess_and_no_beam(tmp_path):
     assert not os.path.exists(tmp_path / "qa2" / "beam_info.png")
 
 
-def test_compute_beam_area_pix_without_cdelt():
-    """Without CDELT the area is inf, as in the original (kept, #7)."""
+def test_get_pixel_scales_arcsec(tmp_path):
+    """Pixel size from the celestial WCS: CDELT, CD matrix, no WCS (#7)."""
+
+    from astropy.io import fits
+    from phangsPipeline import utilsQACubePlots
+
+    header = fits.Header({"NAXIS": 2, "NAXIS1": 4, "NAXIS2": 4,
+                          "CTYPE1": "RA---SIN", "CTYPE2": "DEC--SIN",
+                          "CRVAL1": 41.58, "CRVAL2": -30.27, "CRPIX1": 2.0, "CRPIX2": 2.0,
+                          "CDELT1": -0.1 / 3600.0, "CDELT2": 0.2 / 3600.0})
+    assert utilsQACubePlots.get_pixel_scales_arcsec(header=header) == pytest.approx((0.1, 0.2))
+
+    # A CD matrix instead of CDELT (the original gave 0 and an area of inf)
+    for key in ["CDELT1", "CDELT2"]:
+        del header[key]
+    header["CD1_1"], header["CD1_2"], header["CD2_1"], header["CD2_2"] = -0.1 / 3600.0, 0.0, 0.0, 0.2 / 3600.0
+    assert utilsQACubePlots.get_pixel_scales_arcsec(header=header) == pytest.approx((0.1, 0.2))
+
+    # No celestial WCS
+    header = fits.Header({"NAXIS": 2, "NAXIS1": 4, "NAXIS2": 4})
+    assert np.all(np.isnan(utilsQACubePlots.get_pixel_scales_arcsec(header=header)))
+
+
+def test_compute_beam_area_pix_without_pixel_size():
+    """Without a pixel size the area is NaN, not inf (#7)."""
 
     from phangsPipeline import utilsQACubePlots
 
-    with np.errstate(divide="ignore"):
+    for pix in [0.0, np.nan]:
         area = utilsQACubePlots.compute_beam_area_pix(
-            bmaj_arcsec=0.32, bmin_arcsec=0.32, cdelt1_deg=0.0, cdelt2_deg=0.0)
-    assert np.isinf(area)
+            bmaj_arcsec=0.32, bmin_arcsec=0.32, pix1_arcsec=pix, pix2_arcsec=pix)
+        assert np.isnan(area)
+
+    area = utilsQACubePlots.compute_beam_area_pix(
+        bmaj_arcsec=0.32, bmin_arcsec=0.32, pix1_arcsec=-0.1, pix2_arcsec=0.1)
+    assert area == pytest.approx(np.pi * 0.32 * 0.32 / (4 * np.log(2)) / 0.01, rel=1e-12)
+
+
+def _beam_info_figure(tmp_path, monkeypatch, beam, stage="imaging", header_edit=None):
+    """Run plot_beam_info and return (ax, ellipse, text) of the figure as saved."""
+
+    from astropy.io import fits
+    from phangsPipeline import utilsQA, utilsQACubePlots
+
+    infile = str(tmp_path / "cube.fits")
+    write_test_cube(infile, beam=beam)
+    if header_edit is not None:
+        with fits.open(infile, mode="update") as hdul:
+            header_edit(hdul[0].header)
+
+    captured = {}
+
+    def _capture(fig=None, **kwargs):
+        # Draw while the figure is open, as savefig would, so that the
+        # equal aspect is applied (a closed figure's canvas does not draw)
+        fig.canvas.draw()
+        captured["fig"] = fig
+        return True
+
+    monkeypatch.setattr(utilsQA, "save_qa_plot", _capture)
+    utilsQACubePlots.plot_beam_info(
+        infile=infile, outfile_root=str(tmp_path / "beam_info"), stage=stage)
+
+    ax = captured["fig"].axes[0]
+    return ax, ax.patches[0], ax.texts[0].get_text()
+
+
+@pytest.mark.parametrize("bmaj_arcsec", [0.32, 3.8])
+def test_plot_beam_info_axes_fit_the_beam(tmp_path, monkeypatch, bmaj_arcsec):
+    """The ellipse is centred at 0 and the axes span +-0.75 BMAJ, east to the left (#7)."""
+
+    pytest.importorskip("matplotlib")
+
+    beam = (bmaj_arcsec / 3600.0, 0.5 * bmaj_arcsec / 3600.0, 30.0)
+    ax, ellipse, _ = _beam_info_figure(tmp_path, monkeypatch, beam)
+
+    assert ellipse.center == (0.0, 0.0)
+    assert ax.get_xlim() == pytest.approx((0.75 * bmaj_arcsec, -0.75 * bmaj_arcsec))
+    assert ax.get_ylim() == pytest.approx((-0.75 * bmaj_arcsec, 0.75 * bmaj_arcsec))
+    # The whole ellipse is inside the axes
+    corners = ellipse.get_patch_transform().transform(
+        [(np.cos(t), np.sin(t)) for t in np.linspace(0, 2 * np.pi, 73)])
+    assert np.all(np.abs(corners) < 0.75 * bmaj_arcsec)
+    assert "east to the left" in ax.get_xlabel()
+
+
+@pytest.mark.parametrize("bpa", [0.0, 30.0, 90.0, -60.0])
+def test_plot_beam_info_position_angle(tmp_path, monkeypatch, bpa):
+    """The major axis points from north towards east by BPA (#9), as drawn by
+    radio_beam.Beam.ellipse_to_plot on an image with east to the left."""
+
+    pytest.importorskip("matplotlib")
+    radio_beam = pytest.importorskip("radio_beam")
+    import astropy.units as u
+    import matplotlib.pyplot as plt
+
+    beam = (0.4 / 3600.0, 0.2 / 3600.0, bpa)
+    ax, ellipse, _ = _beam_info_figure(tmp_path, monkeypatch, beam)
+
+    # End of the major axis (unit-circle point (1, 0), since width = BMAJ):
+    # in sky offsets (east, north) it must be (sin BPA, cos BPA) * BMAJ / 2
+    end = ellipse.get_patch_transform().transform([(1.0, 0.0)])[0]
+    expected = 0.2 * np.array([np.sin(np.radians(bpa)), np.cos(np.radians(bpa))])
+    assert np.allclose(end, expected) or np.allclose(end, -expected)
+
+    # On screen, the same direction as radio_beam's ellipse on axes with
+    # x increasing to the west (pixel axes of an image with east to the left)
+    ref_beam = radio_beam.Beam(major=0.4 * u.arcsec, minor=0.2 * u.arcsec, pa=bpa * u.deg)
+    fig_ref, ax_ref = plt.subplots(figsize=(6, 6))
+    ax_ref.set_xlim(-0.3, 0.3)
+    ax_ref.set_ylim(-0.3, 0.3)
+    ax_ref.set_aspect("equal")
+    ref = ref_beam.ellipse_to_plot(0.0, 0.0, (1 * u.arcsec).to(u.deg))
+    ax_ref.add_patch(ref)
+    fig_ref.canvas.draw()
+
+    def _screen_direction(axes, patch):
+        p0, p1 = axes.transData.transform(
+            patch.get_patch_transform().transform([(0.0, 0.0), (1.0, 0.0)]))
+        d = p1 - p0
+        return d / np.hypot(*d)
+
+    d_port = _screen_direction(ax, ellipse)
+    d_ref = _screen_direction(ax_ref, ref)
+    plt.close(fig_ref)
+    # Same line on screen (an ellipse axis has no sign)
+    assert abs(abs(np.dot(d_port, d_ref)) - 1.0) < 1e-9
+
+
+def test_plot_beam_info_text_box(tmp_path, monkeypatch):
+    """The imaging text box has real line breaks (#7); without a celestial WCS
+    the beam area is left out and saved as NaN."""
+
+    pytest.importorskip("matplotlib")
+
+    beam = (0.4 / 3600.0, 0.3 / 3600.0, 30.0)
+    _, _, text = _beam_info_figure(tmp_path, monkeypatch, beam)
+    assert "\\n" not in text
+    assert text.split("\n") == ['Beam major: 0.400"', 'Beam minor: 0.300"', 'Beam PA: 30.0\u00b0',
+                                 'Beam area: 13.6 pix']
+
+    def _drop_celestial(header):
+        for key in ["CTYPE1", "CTYPE2"]:
+            header[key] = "LINEAR"
+
+    _, _, text = _beam_info_figure(tmp_path, monkeypatch, beam, header_edit=_drop_celestial)
+    assert "Beam area" not in text
 
 
 def test_plot_beam_info_closes_figure_on_error(tmp_path, monkeypatch):
