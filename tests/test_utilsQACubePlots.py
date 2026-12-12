@@ -260,7 +260,7 @@ def test_get_summary_text_imaging(tmp_path):
     _write_summary_cube(infile)
 
     info = utilsQACubePlots.get_summary_info(infile=infile, stage="imaging")
-    associated = utilsQACubePlots.find_summary_associated_files(infile=infile, stage="imaging")
+    associated = utilsQACubePlots.get_summary_associated_files(infile=infile, stage="imaging")
     summary_text, associated_text, shown = utilsQACubePlots.get_summary_text(
         infile=infile, info=info, associated=associated, stage="imaging")
 
@@ -278,24 +278,47 @@ def test_get_summary_text_imaging(tmp_path):
     assert shown["bmin_arcsec"] == pytest.approx(0.18)
 
 
-def test_get_summary_text_postprocess_minor_axis(tmp_path):
-    """Postprocess shows a minor axis of 0, as in the original (issue #15)."""
+@pytest.mark.parametrize("stage", ["imaging", "postprocess"])
+def test_get_summary_text_minor_axis(tmp_path, stage):
+    """Both stages show the minor axis (issue #15: postprocess showed 0)."""
 
     from phangsPipeline import utilsQACubePlots
 
     infile = str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k.fits")
     _write_summary_cube(infile)
 
-    info = utilsQACubePlots.get_summary_info(infile=infile, stage="postprocess")
-    assert info["beam_min_arcsec"] == pytest.approx(0.18)
-
+    info = utilsQACubePlots.get_summary_info(infile=infile, stage=stage)
     summary_text, _, shown = utilsQACubePlots.get_summary_text(
-        infile=infile, info=info,
-        associated={"postprocess": infile, "pb": None}, stage="postprocess")
+        infile=infile, info=info, associated={stage: infile}, stage=stage)
 
-    assert summary_text.startswith("Postprocess Cube Summary\n\n")
-    assert "Beam: 0.360\" x 0.000\" @ 30.0°\n" in summary_text
-    assert shown["bmin_arcsec"] == 0
+    assert "Beam: 0.360\" x 0.180\" @ 30.0°\n" in summary_text
+    assert shown["bmin_arcsec"] == pytest.approx(0.18)
+
+
+def test_get_summary_text_missing_files(tmp_path):
+    """Every expected file is listed, missing ones with a cross (issue #15)."""
+
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "gal_C1_co21.fits")
+    _write_summary_cube(infile)
+    residual = str(tmp_path / "gal_C1_co21_residual.fits")
+    open(residual, "w").close()
+
+    associated = utilsQACubePlots.get_summary_associated_files(
+        infile=infile, stage="imaging",
+        associated_files={"residual": residual,
+                          "mask": str(tmp_path / "gal_C1_co21_mask.fits"),
+                          "pb": None})
+    _, associated_text, _ = utilsQACubePlots.get_summary_text(
+        infile=infile, info={}, associated=associated, stage="imaging")
+
+    assert associated_text == (
+        "Associated Files:\n\n"
+        "imaging: ✓ gal_C1_co21.fits\n"
+        "residual: ✓ gal_C1_co21_residual.fits\n"
+        "mask: ✗ gal_C1_co21_mask.fits\n"
+        "pb: ✗ N/A\n")
 
 
 def test_get_summary_text_no_beam_no_restfreq(tmp_path):
@@ -333,58 +356,21 @@ def test_get_summary_info_unreadable(tmp_path):
     assert shown["bunit"] == "N/A"
 
 
-def test_find_summary_associated_files_imaging(tmp_path):
-    """Imaging: name patterns of the original, including the '_image' fallback."""
-
-    from phangsPipeline import utilsQACubePlots
-
-    infile = str(tmp_path / "gal_C1_co21.fits")
-    for suffix in ["", "_residual", "_pb"]:
-        open(str(tmp_path / ("gal_C1_co21" + suffix + ".fits")), "w").close()
-
-    associated = utilsQACubePlots.find_summary_associated_files(infile=infile, stage="imaging")
-    assert list(associated) == ["imaging", "residual", "mask", "pb", "model", "psf", "weight"]
-    assert associated["residual"] == str(tmp_path / "gal_C1_co21_residual.fits")
-    assert associated["pb"] == str(tmp_path / "gal_C1_co21_pb.fits")
-    assert associated["mask"] is None
-
-    # Files of a *_image cube are also looked for without '_image'
-    infile2 = str(tmp_path / "gal_C1_co21_image.fits")
-    associated = utilsQACubePlots.find_summary_associated_files(infile=infile2, stage="imaging")
-    assert associated["residual"] == str(tmp_path / "gal_C1_co21_residual.fits")
-
-
-def test_find_summary_associated_files_postprocess(tmp_path):
-    """Postprocess: the pipeline's _trimmed_pb file is not found, as in the original (issue #15)."""
+def test_get_summary_associated_files(tmp_path):
+    """The cube first, then the expected files in the given order (issue #15)."""
 
     from phangsPipeline import utilsQACubePlots
 
     infile = str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k.fits")
-    open(str(tmp_path / "gal_C1_co21_trimmed_pb.fits"), "w").close()
+    pb = str(tmp_path / "gal_C1_co21_trimmed_pb.fits")
 
-    associated = utilsQACubePlots.find_summary_associated_files(infile=infile, stage="postprocess")
-    assert associated == {"postprocess": infile, "pb": None}
+    associated = utilsQACubePlots.get_summary_associated_files(
+        infile=infile, stage="postprocess", associated_files={"pb": pb})
+    assert list(associated.items()) == [("postprocess", infile), ("pb", pb)]
 
-    # The original's first pattern, <cube>_pb.fits, is found
-    open(str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k_pb.fits"), "w").close()
-    associated = utilsQACubePlots.find_summary_associated_files(infile=infile, stage="postprocess")
-    assert associated["pb"] == str(tmp_path / "gal_C1_co21_pbcorr_trimmed_k_pb.fits")
-
-
-def test_find_summary_associated_files_postprocess_both_pb(tmp_path):
-    """Postprocess: if both pb patterns exist, the second one is listed, as in the original."""
-
-    from phangsPipeline import utilsQACubePlots
-
-    infile = str(tmp_path / "gal_C1_co21_pbcorr_trimmed.fits")
-    first = str(tmp_path / "gal_C1_co21_pbcorr_trimmed_pb.fits")
-    # The second pattern removes "_pbcorr" and "_trimm" (leaving "co21ed")
-    second = str(tmp_path / "gal_C1_co21ed_pb.fits")
-    open(first, "w").close()
-    open(second, "w").close()
-
-    associated = utilsQACubePlots.find_summary_associated_files(infile=infile, stage="postprocess")
-    assert associated["pb"] == second
+    # Without expected files only the cube is listed
+    associated = utilsQACubePlots.get_summary_associated_files(infile=infile, stage="postprocess")
+    assert associated == {"postprocess": infile}
 
 
 @pytest.mark.parametrize("stage", ["imaging", "postprocess"])
@@ -396,10 +382,14 @@ def test_plot_summary(tmp_path, stage):
 
     infile = str(tmp_path / "gal_C1_co21.fits")
     _write_summary_cube(infile)
-    open(str(tmp_path / "gal_C1_co21_residual.fits"), "w").close()
+    residual = str(tmp_path / "gal_C1_co21_residual.fits")
+    open(residual, "w").close()
+    pb = str(tmp_path / "gal_C1_co21_pb.fits")
     outfile_root = str(tmp_path / "qa" / "summary")
 
-    png_file = utilsQACubePlots.plot_summary(infile=infile, outfile_root=outfile_root, stage=stage)
+    png_file = utilsQACubePlots.plot_summary(
+        infile=infile, outfile_root=outfile_root, stage=stage,
+        associated_files={"residual": residual, "pb": pb})
 
     assert png_file == outfile_root + ".png"
     assert os.path.isfile(png_file)
@@ -408,19 +398,17 @@ def test_plot_summary(tmp_path, stage):
     assert table["object"][0] == "NGC1097"
     assert (table["nx"][0], table["ny"][0], table["nchan"][0]) == (4, 3, 2)
     assert table["bmaj_arcsec"][0] == pytest.approx(0.36)
+    assert table["bmin_arcsec"][0] == pytest.approx(0.18)
     assert table["restfreq_ghz"][0] == pytest.approx(230.538)
     assert table.meta["stage"] == stage
     assert table.meta["infile"] == infile
 
-    if stage == "imaging":
-        assert table["bmin_arcsec"][0] == pytest.approx(0.18)
-        assert table["assoc_residual"][0] == "gal_C1_co21_residual.fits"
-        assert "assoc_mask" in table.colnames
-    else:
-        assert table["bmin_arcsec"][0] == 0
-        assert table["assoc_postprocess"][0] == "gal_C1_co21.fits"
-        assert sorted(c for c in table.colnames if c.startswith("assoc_")) == [
-            "assoc_pb", "assoc_postprocess"]
+    assert table["assoc_" + stage][0] == "gal_C1_co21.fits"
+    assert table["assoc_" + stage + "_found"][0]
+    assert table["assoc_residual"][0] == "gal_C1_co21_residual.fits"
+    assert table["assoc_residual_found"][0]
+    assert table["assoc_pb"][0] == "gal_C1_co21_pb.fits"
+    assert not table["assoc_pb_found"][0]
 
 
 def test_plot_summary_existing_output_skipped(tmp_path):

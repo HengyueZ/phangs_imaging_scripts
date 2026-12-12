@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed regression in get_ghz_range_for_line (#409).
 - Remove obsolete keywords so legacy singledish pipeline works again (#410).
 - ``ImagingChunkedHandler`` skips linear mosaic targets rather than crashing (#413).
+- QA cube summary (bugs of the original package): the postprocess beam minor axis (was 0), the associated files are now the ones the pipeline writes (the postprocess pb file was never found), and missing associated files are listed and recorded as a QA result.
 
 ### Dependencies
 - Bump actions/upload-artifact from 6 to 7 (#313).

@@ -73,12 +73,12 @@ def key_handler_no_qa(tmp_path):
     os.chdir(cwd)
 
 
-def _qa_handler(key_handler):
+def _qa_handler(key_handler, dry_run=False):
     """QAHandler selecting the single target, config and product."""
 
     from phangsPipeline.handlerQA import QAHandler
 
-    qa_handler = QAHandler(key_handler=key_handler)
+    qa_handler = QAHandler(key_handler=key_handler, dry_run=dry_run)
     qa_handler.set_targets(only=[_TARGET])
     qa_handler.set_interf_configs(only=[_CONFIG])
     qa_handler.set_line_products(only=[_PRODUCT])
@@ -197,11 +197,16 @@ def test_loop_qa_found_input(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_imaging=True)
 
-    # The test cube has no beam keywords, so beam_info is skipped, not failed
+    # The test cube has no beam keywords, so beam_info is skipped, not
+    # failed. The residual, mask and pb files are missing (issue #15).
     assert [(r["check"], r["status"]) for r in results] == [
+        ("associated_files", "failed"),
         ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done"),
         ("summary", "done")]
-    assert results[1]["reason"].startswith("No valid beam information")
+    assert results[0]["reason"] == (
+        "missing residual (testgal_C1_co21_residual.fits), mask (testgal_C1_co21_mask.fits), "
+        "pb (testgal_C1_co21_pb.fits)")
+    assert results[2]["reason"].startswith("No valid beam information")
 
     outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
                           "imaging", "testgal_C1_co21")
@@ -219,6 +224,8 @@ def test_loop_qa_found_input(key_handler):
     table = Table.read(os.path.join(outdir, "summary.ecsv"))
     assert table["file"][0] == "testgal_C1_co21.fits"
     assert table["assoc_imaging"][0] == "testgal_C1_co21.fits"
+    assert table["assoc_residual"][0] == "testgal_C1_co21_residual.fits"
+    assert not table["assoc_residual_found"][0]
     assert table.meta["stage"] == "imaging"
 
 
@@ -237,15 +244,16 @@ def test_loop_qa_existing_output_skipped(key_handler):
 
     results = qa_handler.loop_qa(do_imaging=True, overwrite=False)
     assert [(r["check"], r["status"]) for r in results] == [
+        ("associated_files", "failed"),
         ("cube_statistics", "skipped"), ("beam_info", "skipped"), ("channel_maps", "skipped"),
         ("summary", "skipped")]
-    assert results[0]["reason"].startswith("output exists")
-    assert results[2]["reason"].startswith("output exists")
+    assert results[1]["reason"].startswith("output exists")
     assert results[3]["reason"].startswith("output exists")
+    assert results[4]["reason"].startswith("output exists")
 
     # The default remakes them
     results = qa_handler.loop_qa(do_imaging=True)
-    assert [r["status"] for r in results] == ["done", "skipped", "done", "done"]
+    assert [r["status"] for r in results] == ["failed", "done", "skipped", "done", "done"]
 
 
 def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
@@ -262,6 +270,7 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
 
     results = _qa_handler(key_handler).loop_qa(do_imaging=True)
     assert [(r["check"], r["status"]) for r in results] == [
+        ("associated_files", "failed"),
         ("cube_statistics", "failed"), ("beam_info", "skipped"), ("channel_maps", "failed"),
         ("summary", "failed")]
 
@@ -278,6 +287,7 @@ def test_loop_qa_unreadable_input(key_handler):
     # As in the original, the summary of an unreadable file is still made,
     # with the defaults (N/A and 0)
     assert [(r["check"], r["status"]) for r in results] == [
+        ("associated_files", "failed"),
         ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed"),
         ("summary", "done")]
 
@@ -485,3 +495,61 @@ def test_run_qa_check_skipped(key_handler, caplog):
 
     results = qa_handler.get_results()
     assert [(r["status"], r["reason"]) for r in results] == [("skipped", "does not apply")]
+
+
+def test_associated_files_imaging_found(key_handler):
+    """With the residual, mask and pb present, associated_files is done even
+    without model, psf and weight; the summary lists all six (issue #15)."""
+
+    pytest.importorskip("matplotlib")
+
+    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+    os.makedirs(imaging_dir, exist_ok=True)
+    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+    for tag in ["residual", "mask", "pb"]:
+        open(os.path.join(imaging_dir, "testgal_C1_co21_" + tag + ".fits"), "w").close()
+
+    results = _qa_handler(key_handler).loop_qa(do_imaging=True)
+    assert (results[0]["check"], results[0]["status"]) == ("associated_files", "done")
+
+    outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
+                          "imaging", "testgal_C1_co21")
+    table = Table.read(os.path.join(outdir, "summary.ecsv"))
+    assert [c for c in table.colnames if c.startswith("assoc_") and not c.endswith("_found")] == [
+        "assoc_imaging", "assoc_residual", "assoc_mask", "assoc_pb",
+        "assoc_model", "assoc_psf", "assoc_weight"]
+    assert all(table["assoc_" + key + "_found"][0] for key in ["imaging", "residual", "mask", "pb"])
+    assert not any(table["assoc_" + key + "_found"][0] for key in ["model", "psf", "weight"])
+    assert table["assoc_psf"][0] == "testgal_C1_co21_psf.fits"
+
+
+def test_associated_files_postprocess_pb(key_handler):
+    """Postprocess: the pipeline's _trimmed_pb file is found (issue #15)."""
+
+    pytest.importorskip("matplotlib")
+
+    postprocess_dir = key_handler.get_postprocess_dir_for_target(target=_TARGET)
+    os.makedirs(postprocess_dir, exist_ok=True)
+    write_test_cube(os.path.join(postprocess_dir, "testgal_C1_co21_pbcorr_trimmed_k.fits"))
+    open(os.path.join(postprocess_dir, "testgal_C1_co21_trimmed_pb.fits"), "w").close()
+
+    results = _qa_handler(key_handler).loop_qa(do_postprocess=True)
+    assert (results[0]["check"], results[0]["status"]) == ("associated_files", "done")
+
+    outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
+                          "postprocess", "testgal_C1_co21")
+    table = Table.read(os.path.join(outdir, "summary.ecsv"))
+    assert table["assoc_pb"][0] == "testgal_C1_co21_trimmed_pb.fits"
+    assert table["assoc_pb_found"][0]
+
+
+def test_associated_files_dry_run(key_handler):
+    """In a dry run associated_files is skipped, like the checks."""
+
+    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+    os.makedirs(imaging_dir, exist_ok=True)
+    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+
+    results = _qa_handler(key_handler, dry_run=True).loop_qa(do_imaging=True)
+    assert [r["status"] for r in results] == ["skipped"] * 5
+    assert results[0]["check"] == "associated_files"
