@@ -508,15 +508,15 @@ def plot_cube_statistics(
 
 def get_channel_map_indices(nchan=None, n_channels=16):
     """
-    Channels shown in the channel maps.
+    Channels shown in the channel maps: up to n_channels channels,
+    evenly spaced over the whole cube, always including the first
+    and the last channel.
 
-    Ported from plot_channel_maps in Daizhong Liu's
-    modules/{imaging,postprocess}/{imaging,postprocess}_plots.py.
-
-    Note kept from the original (QA port, issue #10; not changed):
-    the step is nchan // n_channels and only the first n_channels
-    indices are kept, so the last channels are never shown (e.g.
-    channels 211-235 of a 236-channel cube, issue #11).
+    Fixed in issue #11. The original (plot_channel_maps in Daizhong
+    Liu's modules/{imaging,postprocess}/{imaging,postprocess}_plots.py)
+    uses a step of nchan // n_channels and keeps the first n_channels
+    indices, so the last channels are never shown (e.g. channels
+    211-235 of a 236-channel cube, or 16-30 of a 31-channel cube).
 
     Args:
         nchan (int): Number of channels in the cube.
@@ -524,7 +524,8 @@ def get_channel_map_indices(nchan=None, n_channels=16):
             show. Defaults to 16, as in the original package.
 
     Returns:
-        list of int: Indices of the channels to show.
+        list of int: Indices of the channels to show, in increasing
+        order, without repeats (all channels if nchan <= n_channels).
 
     Raises:
         ValueError: If n_channels is smaller than 1.
@@ -533,52 +534,74 @@ def get_channel_map_indices(nchan=None, n_channels=16):
     if n_channels is None or n_channels < 1:
         raise ValueError("n_channels must be at least 1, got " + str(n_channels))
 
-    chan_step = max(1, nchan // n_channels)
-    channel_indices = list(range(0, nchan, chan_step))[:n_channels]
+    if nchan is None or nchan < 1:
+        return ([])
 
-    return (channel_indices)
+    indices = np.unique(np.round(np.linspace(0, nchan - 1, min(nchan, n_channels))).astype(int))
+
+    return ([int(i) for i in indices])
 
 
-def get_channel_map_velocity(header=None, ichan=None, stage=None):
+def get_channel_map_velocities(header=None, channel_indices=None):
     """
-    Velocity (km/s) shown in the title of each channel map.
+    Velocity (km/s) of each channel shown in the channel maps, from
+    the spectral WCS of the cube.
 
-    Ported from plot_channel_maps in Daizhong Liu's
-    modules/imaging/imaging_plots.py (stage = 'imaging') and
-    modules/postprocess/postprocess_plots.py (stage = 'postprocess'),
-    with the same arithmetic so that the numbers match exactly.
+    Fixed in issue #11. The original (plot_channel_maps in Daizhong
+    Liu's modules/imaging/imaging_plots.py and
+    modules/postprocess/postprocess_plots.py) computes the velocity
+    from CRVAL3 and CDELT3 only, ignoring CRPIX3, CTYPE3 and CUNIT3:
+    the imaging stage shows (CRVAL3 - (CRVAL3 + i * CDELT3)) / 1e3,
+    the offset from channel 0 with the sign flipped; the postprocess
+    stage shows (CRVAL3 + i * CDELT3) / 1e3, right only for a
+    velocity axis in m/s with CRPIX3 = 1. Both stages now use the
+    same code.
 
-    Notes kept from the original (QA port, issue #10; not changed,
-    fixed in issue #11):
-        - imaging: (CRVAL3 - (CRVAL3 + i * CDELT3)) / 1e3, i.e. the
-          offset from channel 0 with the sign flipped, not the
-          channel velocity.
-        - postprocess: (CRVAL3 + i * CDELT3) / 1e3, correct only for
-          a velocity axis in m/s with CRPIX3 = 1.
-        - Both ignore CRPIX3, CTYPE3 and CUNIT3.
+    A velocity axis (e.g. VRAD, VOPT) is converted to km/s as it is.
+    A frequency or wavelength axis is converted to radio velocity
+    with the rest frequency of the header (RESTFRQ or RESTFREQ).
 
     Args:
         header (astropy.io.fits.Header): Header of the cube.
-        ichan (int): Channel index (0-based).
-        stage (str): 'imaging' or 'postprocess'.
+        channel_indices (list of int): Channel indices (0-based).
 
     Returns:
-        float: The value shown in the panel title, in km/s for a
-        velocity axis in m/s.
+        numpy.ndarray: Velocity of each channel in km/s, or NaN for
+        all channels if the header has no spectral axis, or a
+        frequency or wavelength axis without a rest frequency.
     """
 
-    crval3 = header.get('CRVAL3', 0.0)
-    cdelt3 = header.get('CDELT3', 0.0)
+    import astropy.units as u
+    from astropy.wcs import WCS
 
-    if stage == 'imaging':
-        freq = crval3 + ichan * cdelt3
-        vel = (crval3 - freq) / 1e3
-        return (vel)
+    channel_indices = np.asarray(channel_indices, dtype=float)
+    no_velocity = np.full(len(channel_indices), np.nan)
 
-    vel = crval3 + ichan * cdelt3
-    vel_km_s = vel / 1e3
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            wcs_spec = WCS(header).sub(['spectral'])
+            if wcs_spec.naxis != 1:
+                logger.warning("No spectral axis in the header: channel velocities not shown")
+                return (no_velocity)
+            spec = wcs_spec.pixel_to_world(channel_indices)
+    except Exception as e:
+        logger.warning("Could not read the spectral axis: " + str(e))
+        return (no_velocity)
 
-    return (vel_km_s)
+    spec = u.Quantity(spec)
+
+    if spec.unit.is_equivalent(u.m / u.s):
+        return (np.atleast_1d(spec.to(u.km / u.s).value))
+
+    restfreq = header.get('RESTFRQ', header.get('RESTFREQ', 0.0))
+    if restfreq is None or restfreq <= 0:
+        logger.warning("No rest frequency in the header: channel velocities not shown")
+        return (no_velocity)
+
+    vel = spec.to(u.km / u.s, equivalencies=u.doppler_radio(restfreq * u.Hz))
+
+    return (np.atleast_1d(vel.value))
 
 
 def plot_channel_maps(
@@ -596,13 +619,17 @@ def plot_channel_maps(
     Ported from plot_channel_maps in Daizhong Liu's
     modules/imaging/imaging_plots.py (stage = 'imaging') and
     modules/postprocess/postprocess_plots.py (stage = 'postprocess').
-    The two differ only in the velocity in the panel titles (see
-    get_channel_map_velocity). Only the plotted channels are read
-    (the original reads the whole cube); the values are the same.
+    Only the plotted channels are read (the original reads the whole
+    cube); the values are the same.
+
+    Fixed in issue #11 (bugs of the original, kept in the port of
+    issue #10): the channels now span the whole cube, including the
+    last one (see get_channel_map_indices), and the velocity in the
+    titles is the channel velocity from the spectral WCS, the same
+    for both stages (see get_channel_map_velocities). A channel
+    without a velocity is titled with its index only.
 
     Notes kept from the original (QA port, issue #10; not changed):
-        - The panel velocities are wrong for the imaging stage and
-          the last channels are never shown (issue #11).
         - Each panel has its own 5-95 percentile colour stretch, so
           brightness can't be compared between channels.
         - No colour bar, no axis labels, no beam.
@@ -635,9 +662,12 @@ def plot_channel_maps(
     Output files:
         {outfile_root}.png
         {outfile_root}.ecsv, an astropy Table with one row per panel
-        and columns channel, velocity_kms (the value in the title),
-        vmin and vmax (the colour stretch). The stage, input file and
-        n_channels are stored in the table metadata.
+        and columns channel, velocity_kms (the channel velocity in
+        the title, NaN if not known), vmin and vmax (the colour
+        stretch). The stage, input file, n_channels and the
+        definition of velocity_kms ('velocity', added in issue #11;
+        tables from before have no such key and hold the values of
+        the original) are stored in the table metadata.
     """
 
     if stage not in QA_MODULE_STAGES:
@@ -665,6 +695,8 @@ def plot_channel_maps(
 
         channel_indices = get_channel_map_indices(nchan=nchan, n_channels=n_channels)
 
+        velocities = get_channel_map_velocities(header=header, channel_indices=channel_indices)
+
         planes = []
         for ichan in channel_indices:
             planes.append(np.array(data[ichan]))
@@ -680,7 +712,6 @@ def plot_channel_maps(
     n_cols = 4
     n_rows = (len(channel_indices) + n_cols - 1) // n_cols
 
-    velocities = []
     vmins = []
     vmaxs = []
 
@@ -713,13 +744,15 @@ def plot_channel_maps(
                 ax.coords[0].set_major_formatter('hh:mm:ss.s')
                 ax.coords[1].set_major_formatter('dd:mm:ss')
 
-                vel = get_channel_map_velocity(header=header, ichan=ichan, stage=stage)
+                vel = velocities[i]
 
-                ax.set_title('Ch %d (%.1f km/s)' % (ichan, vel), fontsize=8)
+                if np.isfinite(vel):
+                    ax.set_title('Ch %d (%.1f km/s)' % (ichan, vel), fontsize=8)
+                else:
+                    ax.set_title('Ch %d' % ichan, fontsize=8)
                 ax.set_xlabel('')
                 ax.set_ylabel('')
 
-                velocities.append(vel)
                 vmins.append(float(vmin))
                 vmaxs.append(float(vmax))
 
@@ -734,6 +767,8 @@ def plot_channel_maps(
             table.meta['stage'] = stage
             table.meta['infile'] = infile
             table.meta['n_channels'] = n_channels
+            table.meta['velocity'] = ('channel velocity from the spectral WCS, km/s; '
+                                      'radio convention for a frequency axis (issue #11)')
 
             saved = utilsQA.save_qa_plot(
                 fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)

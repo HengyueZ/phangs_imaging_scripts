@@ -65,41 +65,111 @@ def test_open_qa_cube_rejects_non_3d(tmp_path, shape):
 
 
 def test_get_channel_map_indices():
-    """Channel selection reproduces the original, including the missing last channels (#11)."""
+    """Channels evenly spaced over the whole cube, first and last included (#11)."""
 
     from phangsPipeline import utilsQACubePlots
 
-    # 236 channels: step 14, last panel is channel 210
+    # 236 channels (NGC 1097): the original stopped at channel 210
     indices = utilsQACubePlots.get_channel_map_indices(nchan=236, n_channels=16)
-    assert indices == list(range(0, 211, 14))
-    # 31 channels: step 1, only channels 0-15
-    assert utilsQACubePlots.get_channel_map_indices(nchan=31) == list(range(16))
+    assert len(indices) == 16
+    assert indices[0] == 0 and indices[-1] == 235
+    assert indices == sorted(set(indices))
+    assert max(np.diff(indices)) - min(np.diff(indices)) <= 1
+    # 31 channels: the original showed only channels 0-15
+    indices = utilsQACubePlots.get_channel_map_indices(nchan=31)
+    assert indices == list(range(0, 31, 2))
     # Fewer channels than panels: all of them
     assert utilsQACubePlots.get_channel_map_indices(nchan=3) == [0, 1, 2]
+    assert utilsQACubePlots.get_channel_map_indices(nchan=16) == list(range(16))
+    assert utilsQACubePlots.get_channel_map_indices(nchan=1) == [0]
+    # One panel: the first channel
+    assert utilsQACubePlots.get_channel_map_indices(nchan=10, n_channels=1) == [0]
     # No panels requested: error, not a division by zero
     with pytest.raises(ValueError):
         utilsQACubePlots.get_channel_map_indices(nchan=3, n_channels=0)
 
 
-def test_get_channel_map_velocity():
-    """Panel velocities reproduce the original arithmetic for each stage (#11)."""
+def _spectral_header(**cards):
+    """3D header with celestial axes and the given spectral cards."""
+
+    from astropy.io import fits
+
+    header = fits.Header()
+    header["NAXIS"] = 3
+    header["NAXIS1"], header["NAXIS2"], header["NAXIS3"] = 4, 3, 236
+    for key, val in [("CTYPE1", "RA---SIN"), ("CTYPE2", "DEC--SIN"), ("CRVAL1", 41.58),
+                     ("CRVAL2", -30.27), ("CDELT1", -1e-5), ("CDELT2", 1e-5),
+                     ("CRPIX1", 2.0), ("CRPIX2", 2.0), ("CUNIT1", "deg"), ("CUNIT2", "deg")]:
+        header[key] = val
+    for key, val in cards.items():
+        header[key] = val
+    return header
+
+
+# Spectral axis of the NGC 1097 cubes (VRAD in m/s, CRPIX3 = 1)
+_NGC1097_VRAD = dict(CTYPE3="VRAD", CRVAL3=1569155.544935, CDELT3=-2540.612880026,
+                     CRPIX3=1.0, CUNIT3="m/s", RESTFRQ=230.538e9)
+
+
+def test_get_channel_map_velocities_ngc1097():
+    """NGC 1097 axis: the channel velocities, the same as the original
+    postprocess titles (CRPIX3 = 1); the original imaging titles showed 0.0, 35.6, ... (#11)."""
+
+    from phangsPipeline import utilsQACubePlots
+
+    header = _spectral_header(**_NGC1097_VRAD)
+    vel = utilsQACubePlots.get_channel_map_velocities(header=header, channel_indices=[0, 14, 235])
+
+    np.testing.assert_allclose(vel, [(1569155.544935 + i * -2540.612880026) / 1e3 for i in [0, 14, 235]],
+                               rtol=1e-12)
+    # The value the original postprocess plot showed for channel 14
+    assert vel[1] == pytest.approx(1533.5869646146357, rel=1e-12)
+
+
+def test_get_channel_map_velocities_crpix3():
+    """CRPIX3 is taken into account (#11: the original ignored it)."""
+
+    from phangsPipeline import utilsQACubePlots
+
+    cards = dict(_NGC1097_VRAD)
+    cards["CRPIX3"] = 10.0
+    header = _spectral_header(**cards)
+    vel = utilsQACubePlots.get_channel_map_velocities(header=header, channel_indices=[9, 14])
+
+    # Channel 9 (0-based) is the reference pixel
+    assert vel[0] == pytest.approx(1569.155544935, rel=1e-12)
+    assert vel[1] == pytest.approx((1569155.544935 + 5 * -2540.612880026) / 1e3, rel=1e-12)
+
+
+def test_get_channel_map_velocities_frequency_axis():
+    """A frequency axis gives the radio velocity with RESTFRQ (#11: the original labelled Hz/1e3 as km/s)."""
+
+    from phangsPipeline import utilsQACubePlots
+
+    restfreq = 230.538e9
+    c_ms = 299792458.0
+    v0, dv = 1569155.544935, -2540.612880026
+    header = _spectral_header(CTYPE3="FREQ", CRVAL3=restfreq * (1 - v0 / c_ms),
+                              CDELT3=-restfreq * dv / c_ms, CRPIX3=1.0, CUNIT3="Hz",
+                              RESTFRQ=restfreq)
+    vel = utilsQACubePlots.get_channel_map_velocities(header=header, channel_indices=[0, 14])
+    np.testing.assert_allclose(vel, [v0 / 1e3, (v0 + 14 * dv) / 1e3], rtol=1e-9)
+
+    # Without a rest frequency there is no velocity
+    del header["RESTFRQ"]
+    vel = utilsQACubePlots.get_channel_map_velocities(header=header, channel_indices=[0, 14])
+    assert np.all(np.isnan(vel))
+
+
+def test_get_channel_map_velocities_no_spectral_axis():
+    """A header without a spectral axis gives NaN, not an error."""
 
     from astropy.io import fits
     from phangsPipeline import utilsQACubePlots
 
-    # Spectral axis of the NGC 1097 cubes. Expected values for channel
-    # 14 as shown by Daizhong's plots (imaging 35.6 km/s, postprocess
-    # 1533.6 km/s); the postprocess value is the one in the validated
-    # NGC 1097 table.
-    header = fits.Header({"CRVAL3": 1569155.544935, "CDELT3": -2540.612880026})
-
-    for crpix3 in [1.0, 10.0]:
-        # CRPIX3 is ignored, as in the original (#11). The fix changes this.
-        header["CRPIX3"] = crpix3
-        vel = utilsQACubePlots.get_channel_map_velocity(header=header, ichan=14, stage="imaging")
-        assert vel == pytest.approx(35.568580320364, rel=1e-12)
-        vel = utilsQACubePlots.get_channel_map_velocity(header=header, ichan=14, stage="postprocess")
-        assert vel == pytest.approx(1533.5869646146357, rel=1e-12)
+    header = fits.Header({"NAXIS": 3, "NAXIS1": 4, "NAXIS2": 3, "NAXIS3": 2})
+    vel = utilsQACubePlots.get_channel_map_velocities(header=header, channel_indices=[0, 1])
+    assert np.all(np.isnan(vel))
 
 
 def test_plot_channel_maps(tmp_path):
@@ -125,6 +195,27 @@ def test_plot_channel_maps(tmp_path):
     assert np.isnan(table["vmin"][2])
     assert table.meta["stage"] == "postprocess"
     assert table.meta["n_channels"] == 16
+    assert "issue #11" in table.meta["velocity"]
+    # Test cube: VRAD, CRVAL3 = 1e6 m/s, CDELT3 = -2500 m/s, CRPIX3 = 1
+    np.testing.assert_allclose(table["velocity_kms"], [1000.0, 997.5, 995.0])
+
+
+def test_plot_channel_maps_same_velocity_both_stages(tmp_path):
+    """Both stages show the same channel velocities (#11)."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "cube.fits")
+    write_test_cube(infile)
+
+    tables = []
+    for stage in ["imaging", "postprocess"]:
+        outfile_root = str(tmp_path / stage / "channel_maps")
+        utilsQACubePlots.plot_channel_maps(infile=infile, outfile_root=outfile_root, stage=stage)
+        tables.append(Table.read(outfile_root + ".ecsv"))
+
+    np.testing.assert_array_equal(tables[0]["velocity_kms"], tables[1]["velocity_kms"])
 
 
 def test_plot_beam_info_imaging(tmp_path):
