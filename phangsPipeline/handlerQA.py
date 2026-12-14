@@ -788,11 +788,18 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         # Files expected next to the cube (issue #15), in the order of
         # the original summary. All are listed in the summary; only
-        # the residual, mask and pb, which the QA uses, are required
-        # (a missing one is recorded as a QA finding).
+        # the residual, mask and pb are required, since the QA plots
+        # of the imaging stage will need them (cube_show, #25-#39). A
+        # missing one is recorded as a QA finding. sdintimaging writes
+        # no weight image for the joint cube (export_imaging_to_fits
+        # exports one only if CASA wrote it), so the weight is given
+        # as None and listed as N/A instead of missing.
 
         associated_files = {}
         for tag in ['residual', 'mask', 'pb', 'model', 'psf', 'weight']:
+            if tag == 'weight' and imaging_method == 'sdintimaging':
+                associated_files[tag] = None
+                continue
             associated_files[tag] = os.path.abspath(indir) + '/' + fname_dict['imaging_' + tag]
 
         self._check_associated_files(

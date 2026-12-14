@@ -409,7 +409,7 @@ def test_get_summary_text_missing_files(tmp_path):
         "imaging: ✓ gal_C1_co21.fits\n"
         "residual: ✓ gal_C1_co21_residual.fits\n"
         "mask: ✗ gal_C1_co21_mask.fits\n"
-        "pb: ✗ N/A\n")
+        "pb: N/A\n")
 
 
 def test_get_summary_text_no_beam_no_restfreq(tmp_path):

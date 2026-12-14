@@ -2,6 +2,7 @@ import importlib.util
 import logging
 import os
 
+import numpy as np
 import pytest
 from astropy.table import Table
 
@@ -521,6 +522,31 @@ def test_associated_files_imaging_found(key_handler):
     assert all(table["assoc_" + key + "_found"][0] for key in ["imaging", "residual", "mask", "pb"])
     assert not any(table["assoc_" + key + "_found"][0] for key in ["model", "psf", "weight"])
     assert table["assoc_psf"][0] == "testgal_C1_co21_psf.fits"
+
+
+def test_associated_files_sdintimaging_weight_na(key_handler):
+    """sdintimaging writes no weight image: the weight is listed as N/A,
+    not as missing, and associated_files is done (review of PR #43)."""
+
+    pytest.importorskip("matplotlib")
+
+    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+    os.makedirs(imaging_dir, exist_ok=True)
+    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21_joint_cube.fits"))
+    for tag in ["residual", "mask", "pb"]:
+        open(os.path.join(imaging_dir, "testgal_C1_co21_joint_cube_" + tag + ".fits"), "w").close()
+
+    results = _qa_handler(key_handler).loop_qa(do_imaging=True, imaging_method="sdintimaging")
+    assert (results[0]["check"], results[0]["status"]) == ("associated_files", "done")
+
+    outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
+                          "imaging", "testgal_C1_co21")
+    table = Table.read(os.path.join(outdir, "summary.ecsv"))
+    assert table["assoc_pb"][0] == "testgal_C1_co21_joint_cube_pb.fits"
+    assert table["assoc_psf"][0] == "testgal_C1_co21_joint_cube_psf.fits"
+    # The empty name is read back from the ECSV as masked
+    assert np.ma.is_masked(table["assoc_weight"][0]) or table["assoc_weight"][0] == ""
+    assert not table["assoc_weight_found"][0]
 
 
 def test_associated_files_postprocess_pb(key_handler):

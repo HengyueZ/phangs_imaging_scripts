@@ -1043,7 +1043,9 @@ def get_summary_associated_files(infile=None, stage=None, associated_files=None)
         stage (str): 'imaging' or 'postprocess'; the key of the cube.
         associated_files (dict, optional): key -> full file name of
             each expected file (e.g. residual, mask, pb), in the order
-            to list them. Defaults to None (only the cube is listed).
+            to list them; None for a file that is not written for this
+            cube (listed as N/A). Defaults to None (only the cube is
+            listed).
 
     Returns:
         dict: key -> file name, the cube first (key = stage). Every
@@ -1077,7 +1079,9 @@ def get_summary_text(infile=None, info=None, associated=None, stage=None):
           beam_min_arcsec.
         - The original lists only files that were found, so its
           missing-file mark is never shown. Every file is now listed,
-          with a check mark if it exists and a cross if not.
+          with a check mark if it exists and a cross if not. A file
+          given as None (not written for this cube, e.g. the weight
+          for sdintimaging) is listed as N/A, without a mark.
 
     As in the original, the rest frequency is shown only if it is
     greater than 0.
@@ -1128,6 +1132,9 @@ def get_summary_text(infile=None, info=None, associated=None, stage=None):
 
     associated_text = 'Associated Files:\n\n'
     for key, val in associated.items():
+        if val is None:
+            associated_text += '%s: N/A\n' % key
+            continue
         status = '✓' if (val and os.path.isfile(val)) else '✗'
         associated_text += '%s: %s %s\n' % (key, status, os.path.basename(val) if val else 'N/A')
 
