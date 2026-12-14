@@ -341,7 +341,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             logger.error('imaging_method %s not recognised' % imaging_method)
             raise Exception('imaging_method %s not recognised' % imaging_method)
 
-        for tag in ['residual', 'pb', 'mask']:
+        for tag in ['residual', 'pb', 'mask', 'model', 'psf', 'weight']:
             fname_dict['imaging_' + tag] = utilsFilenames.get_cube_filename(
                 target=target, config=config, product=product,
                 ext=imaging_ext + '_' + tag,
@@ -495,7 +495,10 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             where += ' ' + str(derived_map)
 
         if status == 'done':
-            logger.info("QA " + str(check) + " (" + where + "): done " + str(outfile))
+            if outfile is None:
+                logger.info("QA " + str(check) + " (" + where + "): done")
+            else:
+                logger.info("QA " + str(check) + " (" + where + "): done " + str(outfile))
         else:
             logger.warning("QA " + str(check) + " (" + where + "): " + str(status) + ": " + str(reason))
 
@@ -593,6 +596,50 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         return (outfile)
 
+    def _check_associated_files(
+            self,
+            stage=None,
+            target=None,
+            config=None,
+            product=None,
+            associated_files=None,
+            required=None,
+    ):
+        """
+        Record whether the required files next to a cube (e.g. the
+        imaging residual, mask and pb) exist, as the QA check
+        'associated_files': done if all exist, failed if any is
+        missing (the reason lists the missing files), since a missing
+        file is itself a QA finding (issue #15). required lists the
+        keys of associated_files to check (default None: all). The
+        summary plot lists all associated files, required or not.
+        """
+
+        if self._dry_run:
+            self._record_qa_result(
+                stage=stage, target=target, config=config, product=product,
+                check='associated_files', status='skipped', reason='dry run')
+            return (None)
+
+        if required is None:
+            required = list(associated_files)
+
+        missing = [key + ' (' + os.path.basename(associated_files[key]) + ')'
+                   for key in required
+                   if not os.path.isfile(associated_files[key])]
+
+        if len(missing) > 0:
+            self._record_qa_result(
+                stage=stage, target=target, config=config, product=product,
+                check='associated_files', status='failed',
+                reason='missing ' + ', '.join(missing))
+        else:
+            self._record_qa_result(
+                stage=stage, target=target, config=config, product=product,
+                check='associated_files', status='done')
+
+        return (None)
+
     def _run_qa_checks(
             self,
             stage=None,
@@ -605,13 +652,16 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             overwrite=True,
             checks=None,
             derived_map=None,
+            check_kwargs=None,
     ):
         """
         Run all QA checks of a pipeline stage (QA_CHECKS[stage]) on
         one input file, in order, each through _run_qa_check. checks
         selects another list of QA_CHECKS (e.g. 'derived_maps', run
         on one derived map, named by derived_map); the functions are
-        still called with the stage.
+        still called with the stage. check_kwargs (check name -> dict)
+        gives extra keyword arguments to some checks (e.g. the
+        associated files of the summary).
         """
 
         if checks is None:
@@ -627,6 +677,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             }
             if stage == 'derived':
                 function_kwargs['res_tag'] = res_tag
+            if check_kwargs is not None and check in check_kwargs:
+                function_kwargs.update(check_kwargs[check])
 
             self._run_qa_check(
                 stage=stage, target=target, config=config, product=product,
@@ -734,12 +786,34 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if outdir is None:
             return (None)
 
+        # Files expected next to the cube (issue #15), in the order of
+        # the original summary. All are listed in the summary; only
+        # the residual, mask and pb are required, since the QA plots
+        # of the imaging stage will need them (cube_show, #25-#39). A
+        # missing one is recorded as a QA finding. sdintimaging writes
+        # no weight image for the joint cube (export_imaging_to_fits
+        # exports one only if CASA wrote it), so the weight is given
+        # as None and listed as N/A instead of missing.
+
+        associated_files = {}
+        for tag in ['residual', 'mask', 'pb', 'model', 'psf', 'weight']:
+            if tag == 'weight' and imaging_method == 'sdintimaging':
+                associated_files[tag] = None
+                continue
+            associated_files[tag] = os.path.abspath(indir) + '/' + fname_dict['imaging_' + tag]
+
+        self._check_associated_files(
+            stage=stage, target=target, config=config, product=product,
+            associated_files=associated_files,
+            required=['residual', 'mask', 'pb'])
+
         # Run the QA checks of this stage (QA_CHECKS)
 
         self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
             infile=os.path.abspath(indir) + '/' + input_file,
-            outdir=outdir, overwrite=overwrite)
+            outdir=outdir, overwrite=overwrite,
+            check_kwargs={'summary': {'associated_files': associated_files}})
 
         return (None)
 
@@ -771,12 +845,23 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if outdir is None:
             return (None)
 
+        # Files expected next to the cube (issue #15)
+
+        associated_files = {
+            'pb': os.path.abspath(indir) + '/' + fname_dict['postprocess_pb'],
+        }
+
+        self._check_associated_files(
+            stage=stage, target=target, config=config, product=product,
+            associated_files=associated_files)
+
         # Run the QA checks of this stage (QA_CHECKS)
 
         self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
             infile=os.path.abspath(indir) + '/' + input_file,
-            outdir=outdir, overwrite=overwrite)
+            outdir=outdir, overwrite=overwrite,
+            check_kwargs={'summary': {'associated_files': associated_files}})
 
         return (None)
 

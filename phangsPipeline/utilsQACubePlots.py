@@ -31,7 +31,6 @@ Example:
 import contextlib
 import logging
 import os
-import re
 import warnings
 
 import numpy as np
@@ -509,15 +508,15 @@ def plot_cube_statistics(
 
 def get_channel_map_indices(nchan=None, n_channels=16):
     """
-    Channels shown in the channel maps.
+    Channels shown in the channel maps: up to n_channels channels,
+    evenly spaced over the whole cube, always including the first
+    and the last channel.
 
-    Ported from plot_channel_maps in Daizhong Liu's
-    modules/{imaging,postprocess}/{imaging,postprocess}_plots.py.
-
-    Note kept from the original (QA port, issue #10; not changed):
-    the step is nchan // n_channels and only the first n_channels
-    indices are kept, so the last channels are never shown (e.g.
-    channels 211-235 of a 236-channel cube, issue #11).
+    Fixed in issue #11. The original (plot_channel_maps in Daizhong
+    Liu's modules/{imaging,postprocess}/{imaging,postprocess}_plots.py)
+    uses a step of nchan // n_channels and keeps the first n_channels
+    indices, so the last channels are never shown (e.g. channels
+    211-235 of a 236-channel cube, or 16-30 of a 31-channel cube).
 
     Args:
         nchan (int): Number of channels in the cube.
@@ -525,7 +524,8 @@ def get_channel_map_indices(nchan=None, n_channels=16):
             show. Defaults to 16, as in the original package.
 
     Returns:
-        list of int: Indices of the channels to show.
+        list of int: Indices of the channels to show, in increasing
+        order, without repeats (all channels if nchan <= n_channels).
 
     Raises:
         ValueError: If n_channels is smaller than 1.
@@ -534,52 +534,74 @@ def get_channel_map_indices(nchan=None, n_channels=16):
     if n_channels is None or n_channels < 1:
         raise ValueError("n_channels must be at least 1, got " + str(n_channels))
 
-    chan_step = max(1, nchan // n_channels)
-    channel_indices = list(range(0, nchan, chan_step))[:n_channels]
+    if nchan is None or nchan < 1:
+        return ([])
 
-    return (channel_indices)
+    indices = np.unique(np.round(np.linspace(0, nchan - 1, min(nchan, n_channels))).astype(int))
+
+    return ([int(i) for i in indices])
 
 
-def get_channel_map_velocity(header=None, ichan=None, stage=None):
+def get_channel_map_velocities(header=None, channel_indices=None):
     """
-    Velocity (km/s) shown in the title of each channel map.
+    Velocity (km/s) of each channel shown in the channel maps, from
+    the spectral WCS of the cube.
 
-    Ported from plot_channel_maps in Daizhong Liu's
-    modules/imaging/imaging_plots.py (stage = 'imaging') and
-    modules/postprocess/postprocess_plots.py (stage = 'postprocess'),
-    with the same arithmetic so that the numbers match exactly.
+    Fixed in issue #11. The original (plot_channel_maps in Daizhong
+    Liu's modules/imaging/imaging_plots.py and
+    modules/postprocess/postprocess_plots.py) computes the velocity
+    from CRVAL3 and CDELT3 only, ignoring CRPIX3, CTYPE3 and CUNIT3:
+    the imaging stage shows (CRVAL3 - (CRVAL3 + i * CDELT3)) / 1e3,
+    the offset from channel 0 with the sign flipped; the postprocess
+    stage shows (CRVAL3 + i * CDELT3) / 1e3, right only for a
+    velocity axis in m/s with CRPIX3 = 1. Both stages now use the
+    same code.
 
-    Notes kept from the original (QA port, issue #10; not changed,
-    fixed in issue #11):
-        - imaging: (CRVAL3 - (CRVAL3 + i * CDELT3)) / 1e3, i.e. the
-          offset from channel 0 with the sign flipped, not the
-          channel velocity.
-        - postprocess: (CRVAL3 + i * CDELT3) / 1e3, correct only for
-          a velocity axis in m/s with CRPIX3 = 1.
-        - Both ignore CRPIX3, CTYPE3 and CUNIT3.
+    A velocity axis (e.g. VRAD, VOPT) is converted to km/s as it is.
+    A frequency or wavelength axis is converted to radio velocity
+    with the rest frequency of the header (RESTFRQ or RESTFREQ).
 
     Args:
         header (astropy.io.fits.Header): Header of the cube.
-        ichan (int): Channel index (0-based).
-        stage (str): 'imaging' or 'postprocess'.
+        channel_indices (list of int): Channel indices (0-based).
 
     Returns:
-        float: The value shown in the panel title, in km/s for a
-        velocity axis in m/s.
+        numpy.ndarray: Velocity of each channel in km/s, or NaN for
+        all channels if the header has no spectral axis, or a
+        frequency or wavelength axis without a rest frequency.
     """
 
-    crval3 = header.get('CRVAL3', 0.0)
-    cdelt3 = header.get('CDELT3', 0.0)
+    import astropy.units as u
+    from astropy.wcs import WCS
 
-    if stage == 'imaging':
-        freq = crval3 + ichan * cdelt3
-        vel = (crval3 - freq) / 1e3
-        return (vel)
+    channel_indices = np.asarray(channel_indices, dtype=float)
+    no_velocity = np.full(len(channel_indices), np.nan)
 
-    vel = crval3 + ichan * cdelt3
-    vel_km_s = vel / 1e3
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            wcs_spec = WCS(header).sub(['spectral'])
+            if wcs_spec.naxis != 1:
+                logger.warning("No spectral axis in the header: channel velocities not shown")
+                return (no_velocity)
+            spec = wcs_spec.pixel_to_world(channel_indices)
+    except Exception as e:
+        logger.warning("Could not read the spectral axis: " + str(e))
+        return (no_velocity)
 
-    return (vel_km_s)
+    spec = u.Quantity(spec)
+
+    if spec.unit.is_equivalent(u.m / u.s):
+        return (np.atleast_1d(spec.to(u.km / u.s).value))
+
+    restfreq = header.get('RESTFRQ', header.get('RESTFREQ', 0.0))
+    if restfreq is None or restfreq <= 0:
+        logger.warning("No rest frequency in the header: channel velocities not shown")
+        return (no_velocity)
+
+    vel = spec.to(u.km / u.s, equivalencies=u.doppler_radio(restfreq * u.Hz))
+
+    return (np.atleast_1d(vel.value))
 
 
 def plot_channel_maps(
@@ -597,13 +619,17 @@ def plot_channel_maps(
     Ported from plot_channel_maps in Daizhong Liu's
     modules/imaging/imaging_plots.py (stage = 'imaging') and
     modules/postprocess/postprocess_plots.py (stage = 'postprocess').
-    The two differ only in the velocity in the panel titles (see
-    get_channel_map_velocity). Only the plotted channels are read
-    (the original reads the whole cube); the values are the same.
+    Only the plotted channels are read (the original reads the whole
+    cube); the values are the same.
+
+    Fixed in issue #11 (bugs of the original, kept in the port of
+    issue #10): the channels now span the whole cube, including the
+    last one (see get_channel_map_indices), and the velocity in the
+    titles is the channel velocity from the spectral WCS, the same
+    for both stages (see get_channel_map_velocities). A channel
+    without a velocity is titled with its index only.
 
     Notes kept from the original (QA port, issue #10; not changed):
-        - The panel velocities are wrong for the imaging stage and
-          the last channels are never shown (issue #11).
         - Each panel has its own 5-95 percentile colour stretch, so
           brightness can't be compared between channels.
         - No colour bar, no axis labels, no beam.
@@ -636,9 +662,12 @@ def plot_channel_maps(
     Output files:
         {outfile_root}.png
         {outfile_root}.ecsv, an astropy Table with one row per panel
-        and columns channel, velocity_kms (the value in the title),
-        vmin and vmax (the colour stretch). The stage, input file and
-        n_channels are stored in the table metadata.
+        and columns channel, velocity_kms (the channel velocity in
+        the title, NaN if not known), vmin and vmax (the colour
+        stretch). The stage, input file, n_channels and the
+        definition of velocity_kms ('velocity', added in issue #11;
+        tables from before have no such key and hold the values of
+        the original) are stored in the table metadata.
     """
 
     if stage not in QA_MODULE_STAGES:
@@ -666,6 +695,8 @@ def plot_channel_maps(
 
         channel_indices = get_channel_map_indices(nchan=nchan, n_channels=n_channels)
 
+        velocities = get_channel_map_velocities(header=header, channel_indices=channel_indices)
+
         planes = []
         for ichan in channel_indices:
             planes.append(np.array(data[ichan]))
@@ -681,7 +712,6 @@ def plot_channel_maps(
     n_cols = 4
     n_rows = (len(channel_indices) + n_cols - 1) // n_cols
 
-    velocities = []
     vmins = []
     vmaxs = []
 
@@ -714,13 +744,15 @@ def plot_channel_maps(
                 ax.coords[0].set_major_formatter('hh:mm:ss.s')
                 ax.coords[1].set_major_formatter('dd:mm:ss')
 
-                vel = get_channel_map_velocity(header=header, ichan=ichan, stage=stage)
+                vel = velocities[i]
 
-                ax.set_title('Ch %d (%.1f km/s)' % (ichan, vel), fontsize=8)
+                if np.isfinite(vel):
+                    ax.set_title('Ch %d (%.1f km/s)' % (ichan, vel), fontsize=8)
+                else:
+                    ax.set_title('Ch %d' % ichan, fontsize=8)
                 ax.set_xlabel('')
                 ax.set_ylabel('')
 
-                velocities.append(vel)
                 vmins.append(float(vmin))
                 vmaxs.append(float(vmax))
 
@@ -735,6 +767,8 @@ def plot_channel_maps(
             table.meta['stage'] = stage
             table.meta['infile'] = infile
             table.meta['n_channels'] = n_channels
+            table.meta['velocity'] = ('channel velocity from the spectral WCS, km/s; '
+                                      'radio convention for a frequency axis (issue #11)')
 
             saved = utilsQA.save_qa_plot(
                 fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
@@ -948,10 +982,8 @@ def get_summary_info(infile=None, stage=None):
 
     Args:
         infile (str): Name of the FITS cube.
-        stage (str): 'imaging' or 'postprocess'. Not used for the
-            values (the stage-dependent minor axis is applied in
-            get_summary_text); kept so that all the summary helpers
-            take the same arguments.
+        stage (str): 'imaging' or 'postprocess'. Not used; kept so
+            that all the summary helpers take the same arguments.
 
     Returns:
         dict: object, telename, date, nx, ny, nchan, beam_maj_arcsec,
@@ -990,82 +1022,41 @@ def get_summary_info(infile=None, stage=None):
     return (info)
 
 
-def find_summary_associated_files(infile=None, stage=None):
+def get_summary_associated_files(infile=None, stage=None, associated_files=None):
     """
-    Files listed in the "Associated Files" box of the cube summary.
+    Files listed in the "Associated Files" box of the cube summary:
+    the cube itself, then the files expected next to it.
 
-    Ported from find_associated_files in Daizhong Liu's
-    modules/imaging/imaging_utils.py (stage = 'imaging') and
-    modules/postprocess/postprocess_utils.py (stage = 'postprocess'),
-    with the same name patterns in the same order.
-
-    Notes kept from the original (QA port, issue #14; not changed,
-    fixed in issue #15):
-        - postprocess: the patterns are <cube>_pb.fits and the cube
-          name with '_pbcorr' and '_trimm' removed plus '_pb.fits'.
-          handlerPostprocess writes {t}_{c}_{p}_trimmed_pb.fits, so
-          the pb file is never found.
-        - postprocess: both patterns are checked without stopping at
-          the first match, so if both files exist the second one is
-          listed, as in the original.
-
-    Cleanup candidate (issue #14): QAHandler._fname_dict already knows
-    the pipeline file names (imaging_residual, imaging_mask,
-    imaging_pb, postprocess_pb).
+    Fixed in issue #15. The original (find_associated_files in Daizhong
+    Liu's modules/imaging/imaging_utils.py and
+    modules/postprocess/postprocess_utils.py) guesses the names from
+    the cube name, and its postprocess patterns never match the pb
+    file that handlerPostprocess writes ({t}_{c}_{p}_trimmed_pb.fits).
+    Here the expected files are given by the caller: QAHandler takes
+    them from its _fname_dict, which follows the names the imaging and
+    postprocess handlers write (including the sdintimaging _joint_cube
+    names, issue #3). For imaging these are the same six files as in
+    the original (residual, mask, pb, model, psf, weight).
 
     Args:
         infile (str): Name of the FITS cube.
-        stage (str): 'imaging' or 'postprocess'.
+        stage (str): 'imaging' or 'postprocess'; the key of the cube.
+        associated_files (dict, optional): key -> full file name of
+            each expected file (e.g. residual, mask, pb), in the order
+            to list them; None for a file that is not written for this
+            cube (listed as N/A). Defaults to None (only the cube is
+            listed).
 
     Returns:
-        dict: key -> file name or None, in the order of the original:
-        imaging, residual, mask, pb, model, psf, weight (imaging) or
-        postprocess, pb (postprocess). The first entry is the cube.
+        dict: key -> file name, the cube first (key = stage). Every
+        expected file is listed, whether it exists or not.
     """
 
-    file_root = re.sub(r'(\.fits|\.fits\.gz)$', r'', infile)
+    associated = {stage: infile}
 
-    if stage == 'imaging':
-
-        associated = {
-            'imaging': infile,
-            'residual': None,
-            'mask': None,
-            'pb': None,
-            'model': None,
-            'psf': None,
-            'weight': None,
-        }
-
-        keys = ['residual', 'mask', 'pb', 'model', 'psf', 'weight']
-
-        for key in keys:
-            this_file = file_root + '_' + key + '.fits'
-            if os.path.isfile(this_file):
-                associated[key] = this_file
-
-        if file_root.endswith('_image'):
-            file_root2 = re.sub(r'_image$', r'', file_root)
-            for key in keys:
-                this_file = file_root2 + '_' + key + '.fits'
-                if associated[key] is None and os.path.isfile(this_file):
-                    associated[key] = this_file
-
-        return (associated)
-
-    associated = {
-        'postprocess': infile,
-        'pb': None,
-    }
-
-    candidates = [
-        file_root + '_pb.fits',
-        file_root.replace('_pbcorr', '').replace('_trimm', '') + '_pb.fits',
-    ]
-
-    for this_file in candidates:
-        if os.path.isfile(this_file):
-            associated['pb'] = this_file
+    if associated_files is not None:
+        for key, val in associated_files.items():
+            associated[key] = val
 
     return (associated)
 
@@ -1080,13 +1071,17 @@ def get_summary_text(infile=None, info=None, associated=None, stage=None):
     plot_postprocess_summary in modules/postprocess/postprocess_plots.py
     (stage = 'postprocess'), with the same formats.
 
-    Notes kept from the original (QA port, issue #14; not changed,
-    fixed in issue #15):
-        - postprocess: the minor axis is read with the key
+    Fixed in issue #15 (bugs of the original, kept in the port of
+    issue #14):
+        - postprocess: the original reads the minor axis with the key
           'beam_minor_arcsec', which extract_cube_info does not set,
-          so it is always shown as 0.
-        - Only files that were found are listed, so the missing-file
-          mark is never shown.
+          so it is always shown as 0. Both stages now show
+          beam_min_arcsec.
+        - The original lists only files that were found, so its
+          missing-file mark is never shown. Every file is now listed,
+          with a check mark if it exists and a cross if not. A file
+          given as None (not written for this cube, e.g. the weight
+          for sdintimaging) is listed as N/A, without a mark.
 
     As in the original, the rest frequency is shown only if it is
     greater than 0.
@@ -1094,21 +1089,18 @@ def get_summary_text(infile=None, info=None, associated=None, stage=None):
     Args:
         infile (str): Name of the FITS cube.
         info (dict): Output of get_summary_info.
-        associated (dict): Output of find_summary_associated_files.
+        associated (dict): Output of get_summary_associated_files.
         stage (str): 'imaging' or 'postprocess'.
 
     Returns:
         tuple: (summary_text, associated_text, shown), where shown is
-        a dict of the values in the header box (bmin_arcsec is the
-        value shown, 0 for postprocess).
+        a dict of the values in the header box.
     """
 
     if stage == 'imaging':
         title = 'Imaging Cube Summary'
-        bmin_key = 'beam_min_arcsec'
     else:
         title = 'Postprocess Cube Summary'
-        bmin_key = 'beam_minor_arcsec'
 
     shown = {
         'object': info.get('object', 'N/A'),
@@ -1118,7 +1110,7 @@ def get_summary_text(infile=None, info=None, associated=None, stage=None):
         'ny': info.get('ny', 0),
         'nchan': info.get('nchan', 0),
         'bmaj_arcsec': info.get('beam_maj_arcsec', 0),
-        'bmin_arcsec': info.get(bmin_key, 0),
+        'bmin_arcsec': info.get('beam_min_arcsec', 0),
         'bpa_deg': info.get('beam_pa_deg', 0),
         'bunit': info.get('bunit', 'N/A'),
         'restfreq': info.get('restfreq', 0),
@@ -1140,9 +1132,11 @@ def get_summary_text(infile=None, info=None, associated=None, stage=None):
 
     associated_text = 'Associated Files:\n\n'
     for key, val in associated.items():
-        if val is not None:
-            status = '✓' if os.path.isfile(val) else '✗'
-            associated_text += '%s: %s %s\n' % (key, status, os.path.basename(val) if val else 'N/A')
+        if val is None:
+            associated_text += '%s: N/A\n' % key
+            continue
+        status = '✓' if (val and os.path.isfile(val)) else '✗'
+        associated_text += '%s: %s %s\n' % (key, status, os.path.basename(val) if val else 'N/A')
 
     return (summary_text, associated_text, shown)
 
@@ -1151,23 +1145,27 @@ def plot_summary(
         infile=None,
         outfile_root=None,
         stage=None,
+        associated_files=None,
         dpi=utilsQA.QA_DPI,
         overwrite=True,
 ):
     """
     Plot a text-only summary of a cube: header values and the
-    associated files found next to it.
+    associated files expected next to it.
 
     Ported from plot_imaging_summary in Daizhong Liu's
     modules/imaging/imaging_plots.py (stage = 'imaging') and
     plot_postprocess_summary in modules/postprocess/postprocess_plots.py
     (stage = 'postprocess'). The two differ in the title, the panel
-    layout, the fixed text and the minor axis (see get_summary_text).
+    layout and the fixed text.
+
+    Fixed in issue #15 (bugs of the original, kept in the port of
+    issue #14): the postprocess minor axis is no longer always 0, the
+    associated files are the ones the pipeline writes (so the
+    postprocess pb file is found), and missing files are listed (see
+    get_summary_associated_files and get_summary_text).
 
     Notes kept from the original (QA port, issue #14; not changed):
-        - The postprocess minor axis is always 0, the postprocess pb
-          file is never found and missing files are never listed
-          (issue #15).
         - The fixed text panels carry no information.
         - A cube with per-channel beams shows a beam of 0 (issue #8).
 
@@ -1176,6 +1174,11 @@ def plot_summary(
         outfile_root (str): Full path of the output files, without
             extension (e.g. {outdir}/summary).
         stage (str): 'imaging' or 'postprocess'.
+        associated_files (dict, optional): key -> full file name of
+            each file expected next to the cube (QAHandler passes
+            residual, mask, pb, model, psf and weight for imaging, pb
+            for postprocess).
+            Defaults to None (only the cube is listed).
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
         overwrite (bool, optional): If True, existing outputs are
@@ -1197,11 +1200,11 @@ def plot_summary(
         {outfile_root}.png
         {outfile_root}.ecsv, an astropy Table with one row and the
         values shown: file, object, telescope, date, nx, ny, nchan,
-        bmaj_arcsec, bmin_arcsec (as shown, 0 for postprocess),
-        bpa_deg, bunit, restfreq_ghz (shown only if > 0), and one
-        column assoc_<key> per associated-file key with the file name
-        listed in the box ('' if not listed). The stage and input
-        file are stored in the table metadata.
+        bmaj_arcsec, bmin_arcsec, bpa_deg, bunit, restfreq_ghz (shown
+        only if > 0), and for each associated-file key a column
+        assoc_<key> with the file name listed in the box and a column
+        assoc_<key>_found (True if the file exists). The stage and
+        input file are stored in the table metadata.
     """
 
     if stage not in QA_MODULE_STAGES:
@@ -1220,7 +1223,8 @@ def plot_summary(
         return (None)
 
     info = get_summary_info(infile=infile, stage=stage)
-    associated = find_summary_associated_files(infile=infile, stage=stage)
+    associated = get_summary_associated_files(
+        infile=infile, stage=stage, associated_files=associated_files)
 
     summary_text, associated_text, shown = get_summary_text(
         infile=infile, info=info, associated=associated, stage=stage)
@@ -1294,7 +1298,8 @@ def plot_summary(
                 'restfreq_ghz': [shown['restfreq'] / 1e9],
             }
             for key, val in associated.items():
-                columns['assoc_' + key] = [os.path.basename(val) if val is not None else '']
+                columns['assoc_' + key] = [os.path.basename(val) if val else '']
+                columns['assoc_' + key + '_found'] = [bool(val) and os.path.isfile(val)]
 
             table = Table(columns)
             table.meta['stage'] = stage
