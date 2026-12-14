@@ -210,6 +210,8 @@ Output (values, plots): metrics; model-flux vs loop plot.
 Needs CASA? Runtime estimate: no; seconds.
 Owner: _TBD_
 ```
+
+Note on I3 (upstream changes, checked 2026-12-14): the clean-loop record is already on disk, so I3 need not parse logs (partly answers A8). `ImagingHandler` writes `{imagename}_multiscale_record.txt` and `{imagename}_singlescale_record.txt` (`casaImagingRoutines.clean_loop`, `record_file`), one line per loop: loop number, deconvolver, niter, cycleniter, threshold, residual noise, model flux, fractional flux change, noise z-score. Upstream since QA-build branched: chunked imaging now gathers its per-chunk records into one `{image_root}_{stage}_record.txt` per stage (#445); `max_loops` (default 20) and the saturation values `niter_saturation_perchan` and `cycleniter_saturation_value` (default 1000) are exposed in `loop_imaging` (#428, #444), so the cap to compare with depends on the run; and two convergence bugs are fixed (#439): the fractional-flux test passed on negative model flux, and the noise-z test never found the pb image for sdintimaging. So sdintimaging runs made before #439 with a noise-z threshold (possibly including NGC 1097) could only stop on the flux criterion or the loop cap; I3 should report which criterion stopped clean, and results for such runs need that context. The record does not state the stopping reason or the cap used, so these have to be inferred (last loop number vs `max_loops`, last fractional change and z-score vs the thresholds), unless the pipeline writes them (A9).
  
 ```
 ID / name: I4 Artefact capture
