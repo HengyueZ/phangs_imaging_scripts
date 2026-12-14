@@ -32,6 +32,7 @@ Example:
 
 import logging
 import os
+import re
 import warnings
 
 import numpy as np
@@ -100,18 +101,19 @@ def determine_product_type(infile=None):
     file name. The type is shown in the plot titles and chooses the
     colour range of masks.
 
-    Ported unchanged from determine_product_type in Daizhong Liu's
-    modules/derived/derived_utils.py, including its bugs (QA port,
-    issue #20, fixed in issue #23; not changed here):
-        - '_tpeak12p5' and '_etpeak12p5' are tested after '_tpeak'
-          and '_etpeak', so they give 'peak_intensity' and
-          'error_peak_intensity'.
-        - The pipeline masks are named _strictmask, _broadmask and
-          _flatstrictmask (no '_mask'), so they give 'unknown'.
+    Ported from determine_product_type in Daizhong Liu's
+    modules/derived/derived_utils.py, with two bugs fixed (issue #23):
+        - '_tpeak12p5' and '_etpeak12p5' are now tested before
+          '_tpeak' and '_etpeak'. The original tests them after, so
+          they gave 'peak_intensity' and 'error_peak_intensity'.
+        - The pipeline mask names (_strictmask, _broadmask,
+          _flatstrictmask, _flatbroadmask) are now recognised. The
+          original only matches '_mask', so they gave 'unknown'.
 
-    Cleanup candidate: the QA handler knows the moment name and its
-    extension from the moment key, which could give the type
-    directly.
+    The type is taken from the file name, not from the moment key,
+    so that the plot functions also work on a file alone; the key
+    could not tell the two peak intensities apart either (both have
+    algorithm 'tpeak').
 
     Args:
         infile (str): Name (or path) of the FITS file.
@@ -134,18 +136,19 @@ def determine_product_type(infile=None):
         return ('error_moment_1')
     elif '_emom2' in basename:
         return ('error_moment_2')
-    elif '_tpeak' in basename:
-        return ('peak_intensity')
-    elif '_etpeak' in basename:
-        return ('error_peak_intensity')
     elif '_tpeak12p5' in basename:
         return ('peak_intensity_12p5')
     elif '_etpeak12p5' in basename:
         return ('error_peak_intensity_12p5')
-    elif '_mask' in basename:
-        if '_strict' in basename:
+    elif '_tpeak' in basename:
+        return ('peak_intensity')
+    elif '_etpeak' in basename:
+        return ('error_peak_intensity')
+    elif ('_mask' in basename
+          or re.search(r'_(flat)?(strict|broad)mask', basename) is not None):
+        if '_strict' in basename or 'strictmask' in basename:
             return ('mask_strict')
-        elif '_broad' in basename:
+        elif '_broad' in basename or 'broadmask' in basename:
             return ('mask_broad')
         return ('mask')
     elif '_coverage' in basename:
@@ -187,16 +190,14 @@ def plot_derived_image(
     product type (e.g. broad_mom0 and strict_mom0, both 'moment_0')
     do not overwrite each other.
 
+    Fixed from the original (issue #23): a map without a celestial
+    WCS is drawn with pixel axes. The original's fallback never ran,
+    because astropy's WCS accepts any header, so such a map failed on
+    the RA/Dec tick formatters. The pipeline maps always have one.
+
     Notes kept from the original (QA port, issue #20; not changed):
-        - The product type comes from the file name and is wrong for
-          some pipeline maps (see determine_product_type, issue #23).
         - A linear 5-95 percentile stretch, which hides both the
           faint emission and the peaks of moment-0 maps.
-        - The fallback to plain pixel axes never runs: astropy's WCS
-          accepts any header, so a map without a celestial WCS fails
-          (ValueError from the RA/Dec tick formatters; recorded as
-          failed by the QA handler). The pipeline maps always have
-          one. Issue #23.
 
     Args:
         infile (str): Name of the FITS map.
@@ -262,11 +263,16 @@ def plot_derived_image(
     import matplotlib.pyplot as plt
     from astropy.wcs import WCS
 
+    # Use WCS axes only for a celestial WCS. The original sets
+    # has_wcs whenever WCS() succeeds, which it does for any header,
+    # so a map without RA/Dec failed on the sexagesimal tick labels
+    # (fixed in issue #23).
+
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             wcs = WCS(header, naxis=2)
-        has_wcs = True
+        has_wcs = bool(wcs.has_celestial)
     except Exception:
         has_wcs = False
 
@@ -312,8 +318,12 @@ def plot_derived_image(
                 ax.coords[0].set_major_formatter('hh:mm:ss.s')
                 ax.coords[1].set_major_formatter('dd:mm:ss')
 
-            ax.set_xlabel('RA')
-            ax.set_ylabel('Dec')
+            if has_wcs:
+                ax.set_xlabel('RA')
+                ax.set_ylabel('Dec')
+            else:
+                ax.set_xlabel('x [pixel]')
+                ax.set_ylabel('y [pixel]')
             ax.set_title('%s\n%s' % (object_name, product_type))
 
             stats_text = 'Min: %.3e\n' % data_min
@@ -385,9 +395,6 @@ def plot_derived_histogram(
     numpy calls on the finite pixels as the original.
 
     Notes kept from the original (QA port, issue #21; not changed):
-        - The mask branch never applies to the pipeline masks, whose
-          product type is 'unknown' (see determine_product_type,
-          issue #23).
         - Linear counts: for the skewed moment-0 and peak-intensity
           maps most pixels fall in one bin.
         - Std is the population standard deviation (ddof = 0).
@@ -539,11 +546,10 @@ def get_derived_summary_text(infile=None, info=None, stats=None):
     Liu's modules/derived/derived_plots.py, with the same defaults for
     missing values (an unreadable file shows 'unknown', N/A and 0).
 
-    Notes kept from the original (QA port, issue #22; not changed):
-        - The minor axis is always 0: the original reads the key
-          'beam_minor_arcsec', but extract_image_info stores
-          'beam_min_arcsec' (issue #23; the same bug as the
-          postprocess summary, issue #15).
+    Fixed from the original (issue #23): the minor axis was always
+    0, because the original reads the key 'beam_minor_arcsec' but
+    extract_image_info stores 'beam_min_arcsec' (the same bug as the
+    postprocess summary, issue #15).
 
     Args:
         infile (str): Name of the FITS map (only its base name is
@@ -575,8 +581,7 @@ def get_derived_summary_text(infile=None, info=None, stats=None):
         'nx': info.get('nx', 0),
         'ny': info.get('ny', 0),
         'bmaj_arcsec': info.get('beam_maj_arcsec', 0),
-        # Bug kept from the original: wrong key, always 0 (issue #23)
-        'bmin_arcsec': info.get('beam_minor_arcsec', 0),
+        'bmin_arcsec': info.get('beam_min_arcsec', 0),
         'bpa_deg': info.get('beam_pa_deg', 0),
         'bunit': info.get('bunit', 'N/A'),
         'n_valid': stats.get('n_valid', 0),
@@ -638,10 +643,6 @@ def plot_derived_summary(
     without finite pixels shows N valid pixels 0 and NaN statistics.
 
     Notes kept from the original (QA port, issue #22; not changed):
-        - The minor axis is always 0 (see get_derived_summary_text,
-          issue #23).
-        - The product type is wrong for some pipeline maps (see
-          determine_product_type, issue #23).
         - The fixed text panel carries no information, and the
           original also looks up associated files (only the map
           itself) without showing them; that lookup is not ported.

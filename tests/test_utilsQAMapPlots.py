@@ -19,14 +19,18 @@ from .qa_test_utils import write_test_map
     ("gal_C1_co21_coverage.fits", "coverage"),
     ("gal_C1_co21_strict_mask.fits", "mask_strict"),
     ("/some/dir/gal_C1_co21.fits", "unknown"),
-    # Bugs kept from the original (issue #23)
-    ("gal_C1_co21_broad_tpeak12p5.fits", "peak_intensity"),
-    ("gal_C1_co21_broad_etpeak12p5.fits", "error_peak_intensity"),
-    ("gal_C1_co21_strictmask.fits", "unknown"),
+    # Bugs of the original, fixed in issue #23
+    ("gal_C1_co21_broad_tpeak12p5.fits", "peak_intensity_12p5"),
+    ("gal_C1_co21_broad_etpeak12p5.fits", "error_peak_intensity_12p5"),
+    ("gal_C1_co21_1as_strictmask.fits", "mask_strict"),
+    ("gal_C1_co21_broadmask.fits", "mask_broad"),
+    ("gal_C1_co21_flatstrictmask.fits", "mask_strict"),
+    ("gal_C1_co21_flatbroadmask.fits", "mask_broad"),
     ("gal_C1_co21_broad_emom0.fits", "error_moment_0"),
 ])
 def test_determine_product_type(name, expected):
-    """Product types from the file name, as in the original, including its bugs."""
+    """Product types from the file name, as in the original, with the bugs
+    of issue #23 fixed."""
 
     from phangsPipeline import utilsQAMapPlots
 
@@ -132,9 +136,9 @@ def test_plot_derived_image_noise_cube_and_all_nan(tmp_path):
     assert np.isnan(table["mean"][0]) and np.isnan(table["vmin"][0])
 
 
-def test_plot_derived_image_without_wcs_raises(tmp_path):
-    """As in the original, a map without a celestial WCS fails (issue #23);
-    the figure is closed."""
+def test_plot_derived_image_without_wcs(tmp_path):
+    """A map without a celestial WCS is drawn with pixel axes (the
+    original failed, fixed in issue #23); the figure is closed."""
 
     pytest.importorskip("matplotlib")
     import matplotlib.pyplot as plt
@@ -142,11 +146,29 @@ def test_plot_derived_image_without_wcs_raises(tmp_path):
 
     infile = str(tmp_path / "gal_C1_co21_strict_mom1.fits")
     write_test_map(infile, wcs=False)
+    outfile_root = str(tmp_path / "qa" / "image")
 
     n_figs = len(plt.get_fignums())
-    with pytest.raises(ValueError):
-        utilsQAMapPlots.plot_derived_image(infile=infile, outfile_root=str(tmp_path / "qa" / "image"))
+    assert utilsQAMapPlots.plot_derived_image(
+        infile=infile, outfile_root=outfile_root) == outfile_root + ".png"
     assert len(plt.get_fignums()) == n_figs
+    assert Table.read(outfile_root + ".ecsv")["product_type"][0] == "moment_1"
+
+
+def test_plot_derived_image_pipeline_mask(tmp_path):
+    """A pipeline mask gets the 0-1 colour range of masks (issue #23)."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAMapPlots
+
+    infile = str(tmp_path / "gal_C1_co21_strictmask.fits")
+    write_test_map(infile)
+    outfile_root = str(tmp_path / "qa" / "image")
+
+    assert utilsQAMapPlots.plot_derived_image(infile=infile, outfile_root=outfile_root) is not None
+    row = Table.read(outfile_root + ".ecsv")[0]
+    assert row["product_type"] == "mask_strict"
+    assert (row["vmin"], row["vmax"]) == (0, 1)
 
 
 def test_plot_derived_image_bad_args(tmp_path):
@@ -255,7 +277,7 @@ def _write_beam_map(filename, data=None, beam=(1.0, 0.8, 33.0)):
 
 def test_get_derived_summary_text_defaults():
     """An unreadable file shows the defaults of the original; the minor axis
-    is read from the wrong key and always 0 (issue #23)."""
+    is read from the right key (fixed in issue #23)."""
 
     from phangsPipeline import utilsQAMapPlots
 
@@ -272,7 +294,7 @@ def test_get_derived_summary_text_defaults():
     _, _, shown = utilsQAMapPlots.get_derived_summary_text(
         infile="x.fits", info={"beam_maj_arcsec": 1.0, "beam_min_arcsec": 0.8}, stats={})
     assert shown["bmaj_arcsec"] == 1.0
-    assert shown["bmin_arcsec"] == 0
+    assert shown["bmin_arcsec"] == 0.8
 
 
 def test_plot_derived_summary(tmp_path):
@@ -297,7 +319,7 @@ def test_plot_derived_summary(tmp_path):
     assert row["telescope"] == "ALMA"
     assert (row["nx"], row["ny"]) == (5, 4)
     assert row["bmaj_arcsec"] == pytest.approx(1.0)
-    assert row["bmin_arcsec"] == 0.0  # bug kept from the original (issue #23)
+    assert row["bmin_arcsec"] == pytest.approx(0.8)  # fixed in issue #23
     assert row["bpa_deg"] == 33.0
     assert row["bunit"] == "K km/s"
     assert row["n_valid"] == valid.size
