@@ -147,6 +147,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             do_postprocess: bool = False,
             do_derived: bool = False,
             imaging_method: str = 'tclean',
+            extra_ext: str = '',
             make_directories: bool = True,
             overwrite: bool = True,
     ):
@@ -169,6 +170,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 the cubes, either 'tclean' or 'sdintimaging'. This sets
                 the imaging file names and should match the value used
                 in the imaging and postprocessing. Defaults to 'tclean'.
+            extra_ext (str, optional): Filename suffix of the derived
+                products, as given to
+                handlerDerived.loop_derive_products (e.g. '_prior_co21').
+                Only the derived stage uses it, as in the pipeline (see
+                task_qa_derived); it is also added to the QA output
+                directories of the derived stage, so that QA of
+                different derivation contexts doesn't overwrite itself.
+                Defaults to ''.
             make_directories (bool, optional): If True, will make the
                 directories if they don't already exist. Defaults to True.
             overwrite (bool, optional): If True, existing QA plots are
@@ -266,7 +275,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 for this_res_tag in res_tag_list:
                     self.task_qa_derived(
                         target=this_target, config=this_config, product=this_product,
-                        res_tag=this_res_tag, overwrite=overwrite)
+                        res_tag=this_res_tag, extra_ext=extra_ext, overwrite=overwrite)
 
         # Report
 
@@ -285,6 +294,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             product=None,
             imaging_method='tclean',
             res_tag=None,
+            extra_ext='',
     ):
         """
         Function to define the input file names used in the QA. These
@@ -292,6 +302,16 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         derived handlers. The res_tag (e.g. '0p5as', default None for
         the native resolution) only changes the derived file names and
         the name of the output directory (qa_stem).
+
+        extra_ext (issue #16) is the filename suffix given to
+        handlerDerived.loop_derive_products. The names follow what
+        handlerDerived writes with it: the suffix is added to the
+        derived cube ({res_tag}{extra_ext}) and so to the moment maps
+        (momentroot), but not to the noise cube and the masks, whose
+        tasks pass it as extra_ext_in, which only renames the
+        postprocessed input. It is also added to qa_stem. The imaging
+        and postprocess names don't use it: handlerPostprocess's loop
+        never passes one.
         """
 
         # &%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%
@@ -322,7 +342,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         fname_dict['qa_stem'] = utilsFilenames.get_cube_filename(
             target=target, config=config, product=product,
-            ext=res_tag,
+            ext=res_tag + extra_ext,
             casa=False).replace('.fits', '')
 
         # &%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%
@@ -379,6 +399,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         fname_dict['derived_cube'] = utilsFilenames.get_cube_filename(
             target=target, config=config, product=product,
+            ext=res_tag + extra_ext,
+            casa=False)
+
+        # The cube the noise and masks are made from: without
+        # extra_ext (handlerDerived passes it as extra_ext_in there)
+
+        fname_dict['derived_cube_noext'] = utilsFilenames.get_cube_filename(
+            target=target, config=config, product=product,
             ext=res_tag,
             casa=False)
 
@@ -419,6 +447,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             stage=None,
             res_tag=None,
             derived_map=None,
+            extra_ext='',
     ):
         """
         Return the QA output directory for a target, config, product
@@ -435,7 +464,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         {qa_root}/{dir}/{stage}/{target}_{config}_{product}[_{res_tag}]_{derived_map}/
 
         where {dir} is the target's directory from the dir_key file
-        (see KeyHandler.get_qa_dir_for_target).
+        (see KeyHandler.get_qa_dir_for_target). For the derived stage,
+        extra_ext follows the res_tag ({res_tag}{extra_ext}, issue #16).
         """
 
         qa_dir = self._kh.get_qa_dir_for_target(target=target, changeto=False)
@@ -443,7 +473,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             return (None)
 
         fname_dict = self._fname_dict(
-            target=target, config=config, product=product, res_tag=res_tag)
+            target=target, config=config, product=product, res_tag=res_tag,
+            extra_ext=extra_ext)
 
         qa_stem = fname_dict['qa_stem']
         if derived_map is not None:
@@ -469,12 +500,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             reason='',
             outfile=None,
             derived_map=None,
+            extra_ext='',
     ):
         """
         Append the outcome of one QA check to the results list.
         Status is 'done', 'skipped' or 'failed'. derived_map names
         the derived map (e.g. 'broad_mom0'), None for the checks of
-        a whole cube.
+        a whole cube. extra_ext is the filename suffix of the derived
+        products ('' if none, issue #16).
         """
 
         result = {
@@ -484,6 +517,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             'product': product,
             'res_tag': res_tag,
             'derived_map': derived_map,
+            'extra_ext': extra_ext,
             'check': check,
             'status': status,
             'reason': reason,
@@ -497,6 +531,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         where = str(stage) + ' ' + str(target) + ' ' + str(config) + ' ' + str(product)
         if res_tag is not None:
             where += ' ' + str(res_tag)
+        if extra_ext:
+            where += ' ' + str(extra_ext)
         if derived_map is not None:
             where += ' ' + str(derived_map)
 
@@ -549,6 +585,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             function=None,
             function_kwargs=None,
             derived_map=None,
+            extra_ext='',
     ):
         """
         Run one QA check, catching any exception so that one failing
@@ -565,7 +602,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, status='skipped', reason='dry run',
-                derived_map=derived_map)
+                derived_map=derived_map, extra_ext=extra_ext)
             return (None)
 
         try:
@@ -578,27 +615,27 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, status='skipped', reason=str(e),
-                derived_map=derived_map)
+                derived_map=derived_map, extra_ext=extra_ext)
             return (None)
         except Exception as e:
             logger.exception("QA check " + str(check) + " failed.")
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, status='failed', reason=repr(e),
-                derived_map=derived_map)
+                derived_map=derived_map, extra_ext=extra_ext)
             return (None)
 
         if outfile is None:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, status='failed', reason='no output made, see log',
-                derived_map=derived_map)
+                derived_map=derived_map, extra_ext=extra_ext)
             return (None)
 
         self._record_qa_result(
             stage=stage, target=target, config=config, product=product,
             res_tag=res_tag, check=check, status='done', outfile=outfile,
-            derived_map=derived_map)
+            derived_map=derived_map, extra_ext=extra_ext)
 
         return (outfile)
 
@@ -659,6 +696,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             checks=None,
             derived_map=None,
             check_kwargs=None,
+            extra_ext='',
     ):
         """
         Run all QA checks of a pipeline stage (QA_CHECKS[stage]) on
@@ -689,7 +727,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             self._run_qa_check(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, function=function,
-                function_kwargs=function_kwargs, derived_map=derived_map)
+                function_kwargs=function_kwargs, derived_map=derived_map,
+                extra_ext=extra_ext)
 
         return (None)
 
@@ -706,6 +745,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             input_file=None,
             indir=None,
             res_tag=None,
+            extra_ext='',
     ):
         """
         Shared start of each stage's QA task: report, check that the
@@ -721,6 +761,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         logger.info(str(target) + " , " + str(product) + " , " + str(config))
         if res_tag is not None:
             logger.info("Resolution: " + str(res_tag))
+        if extra_ext:
+            logger.info("Filename suffix (extra_ext): " + str(extra_ext))
         logger.info("&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&")
         logger.info("")
 
@@ -729,7 +771,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if indir is None:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                res_tag=res_tag, check='all', status='skipped', reason='no ' + stage + ' directory for target')
+                res_tag=res_tag, extra_ext=extra_ext, check='all', status='skipped', reason='no ' + stage + ' directory for target')
             return (None)
 
         indir = os.path.abspath(indir) + '/'
@@ -737,7 +779,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         if not os.path.isfile(indir + input_file):
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                res_tag=res_tag, check='all', status='skipped', reason='missing input ' + indir + input_file)
+                res_tag=res_tag, extra_ext=extra_ext, check='all', status='skipped', reason='missing input ' + indir + input_file)
             return (None)
 
         logger.info("Input file: " + indir + input_file)
@@ -746,11 +788,11 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         outdir = self._get_qa_outdir(
             target=target, config=config, product=product, stage=stage,
-            res_tag=res_tag)
+            res_tag=res_tag, extra_ext=extra_ext)
         if outdir is None:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
-                res_tag=res_tag, check='all', status='skipped', reason='no qa directory for target')
+                res_tag=res_tag, extra_ext=extra_ext, check='all', status='skipped', reason='no qa directory for target')
             return (None)
 
         logger.info("Output directory: " + outdir)
@@ -877,6 +919,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             config=None,
             product=None,
             res_tag=None,
+            extra_ext='',
             overwrite=True,
     ):
         """
@@ -886,6 +929,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         resolution, then those of each derived map (see
         _task_qa_derived_maps). If the cube is missing, the
         resolution is skipped, maps included.
+
+        extra_ext is the filename suffix given to
+        handlerDerived.loop_derive_products (issue #16): the cube and
+        moment maps are read with it, the noise cube and masks
+        without it, as handlerDerived writes them (see _fname_dict),
+        and the QA output directories get it after the res_tag.
         """
 
         stage = 'derived'
@@ -895,13 +944,15 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         indir = self._kh.get_derived_dir_for_target(target=target, changeto=False)
 
         fname_dict = self._fname_dict(
-            target=target, config=config, product=product, res_tag=res_tag)
+            target=target, config=config, product=product, res_tag=res_tag,
+            extra_ext=extra_ext)
 
         input_file = fname_dict['derived_cube']
 
         outdir = self._task_qa_stage(
             stage=stage, target=target, config=config, product=product,
-            input_file=input_file, indir=indir, res_tag=res_tag)
+            input_file=input_file, indir=indir, res_tag=res_tag,
+            extra_ext=extra_ext)
         if outdir is None:
             return (None)
 
@@ -911,13 +962,13 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             stage=stage, target=target, config=config, product=product,
             res_tag=res_tag,
             infile=os.path.abspath(indir) + '/' + input_file,
-            outdir=outdir, overwrite=overwrite)
+            outdir=outdir, overwrite=overwrite, extra_ext=extra_ext)
 
         # Then the checks of each derived map at this resolution
 
         self._task_qa_derived_maps(
             target=target, config=config, product=product,
-            res_tag=res_tag, indir=indir, overwrite=overwrite)
+            res_tag=res_tag, indir=indir, extra_ext=extra_ext, overwrite=overwrite)
 
         return (None)
 
@@ -927,6 +978,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             product=None,
             res_tag=None,
             target=None,
+            extra_ext='',
     ):
         """
         Return the derived maps checked by the QA at one resolution,
@@ -956,10 +1008,15 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         not checked, as in the original. The original never checks
         the pipeline masks (their names don't match its '_mask'
         pattern); they are new here (issue #41).
+
+        With extra_ext (issue #16) the moment maps carry the suffix and
+        the noise cube and masks don't, as written by handlerDerived
+        (see _fname_dict).
         """
 
         fname_dict = self._fname_dict(
-            target=target, config=config, product=product, res_tag=res_tag)
+            target=target, config=config, product=product, res_tag=res_tag,
+            extra_ext=extra_ext)
 
         map_list = []
 
@@ -993,6 +1050,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             product=None,
             res_tag=None,
             indir=None,
+            extra_ext='',
             overwrite=True,
     ):
         """
@@ -1011,11 +1069,20 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         indir = os.path.abspath(indir) + '/'
 
         map_list = self._get_derived_map_list(
-            target=target, config=config, product=product, res_tag=res_tag)
+            target=target, config=config, product=product, res_tag=res_tag,
+            extra_ext=extra_ext)
+
+        # The masks are made from the cube without extra_ext (see
+        # _fname_dict), so that cube gives their field of view
 
         fname_dict = self._fname_dict(
-            target=target, config=config, product=product, res_tag=res_tag)
-        fov_file = indir + fname_dict['derived_cube']
+            target=target, config=config, product=product, res_tag=res_tag,
+            extra_ext=extra_ext)
+        fov_file = indir + fname_dict['derived_cube_noext']
+
+        if extra_ext:
+            logger.info("With extra_ext, handlerDerived writes the noise cube and masks "
+                        "without the suffix; checking those files.")
 
         for this_map, input_file in map_list:
 
@@ -1025,7 +1092,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                     res_tag=res_tag, check='all', status='failed',
                     reason='no file extension for moment ' + this_map
                     + ' in the moment key',
-                    derived_map=this_map)
+                    derived_map=this_map, extra_ext=extra_ext)
                 continue
 
             if not os.path.isfile(indir + input_file):
@@ -1033,7 +1100,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                     stage=stage, target=target, config=config, product=product,
                     res_tag=res_tag, check='all', status='skipped',
                     reason='missing input ' + indir + input_file,
-                    derived_map=this_map)
+                    derived_map=this_map, extra_ext=extra_ext)
                 continue
 
             if this_map.endswith('mask') and not os.path.isfile(fov_file):
@@ -1041,17 +1108,18 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                     stage=stage, target=target, config=config, product=product,
                     res_tag=res_tag, check='all', status='skipped',
                     reason='missing field-of-view cube ' + fov_file,
-                    derived_map=this_map)
+                    derived_map=this_map, extra_ext=extra_ext)
                 continue
 
             outdir = self._get_qa_outdir(
                 target=target, config=config, product=product, stage=stage,
-                res_tag=res_tag, derived_map=this_map)
+                res_tag=res_tag, derived_map=this_map, extra_ext=extra_ext)
             if outdir is None:
                 self._record_qa_result(
                     stage=stage, target=target, config=config, product=product,
                     res_tag=res_tag, check='all', status='skipped',
-                    reason='no qa directory for target', derived_map=this_map)
+                    reason='no qa directory for target', derived_map=this_map,
+                    extra_ext=extra_ext)
                 continue
 
             if not self._dry_run:
@@ -1068,6 +1136,6 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 res_tag=res_tag, infile=indir + input_file,
                 outdir=outdir, overwrite=overwrite,
                 checks='derived_maps', derived_map=this_map,
-                check_kwargs=check_kwargs)
+                check_kwargs=check_kwargs, extra_ext=extra_ext)
 
         return (None)

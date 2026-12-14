@@ -18,6 +18,16 @@ native resolution. A 3D mask is shown as the number of masked channels at
 each pixel, with the fraction of the field of view (taken from the derived
 cube at the same resolution) that has at least one masked channel.
 
+If the derived products were made with a filename suffix
+(``extra_ext`` in ``DerivedHandler.loop_derive_products``), pass the same
+suffix to ``loop_qa(extra_ext=...)``. The QA then reads the names that the
+derived handler writes with it: the convolved cubes and the moment maps
+carry the suffix, the noise cubes and the masks don't. The suffix is also
+added to the QA output directories of the derived stage (after the
+resolution, e.g. ``derived/ngc1097_12m+7m+tp_co21_1as_prior_broad_mom0/``),
+so that the QA of different derivation contexts doesn't overwrite itself.
+The imaging and postprocess stages don't use it.
+
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
 ``overwrite=False``, plots that already exist are kept and recorded as
