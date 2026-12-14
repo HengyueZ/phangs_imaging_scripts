@@ -13,6 +13,11 @@ In the original package each plot reads the map from disk on its
 own (plot_image reads it three times). Here each plot reads it once
 with read_qa_map.
 
+The signal masks (strict, broad and flat masks) are new output, not
+in the original (issue #41): a 3D mask is shown as its mask depth,
+the number of masked channels at each pixel, with the fraction of
+the field of view that has at least one masked channel.
+
 Every plot is saved together with the plotted data as an astropy
 Table (see utilsQA.save_qa_plot), so that the output can be
 compared numerically with the original package.
@@ -49,10 +54,15 @@ logger = logging.getLogger(__name__)
 # Reading maps
 ##############################################################
 
-def read_qa_map(infile=None):
+def read_qa_map(infile=None, fov_file=None):
     """
     Read a derived map for the QA plots and return (data, header,
     input_ndim).
+
+    A signal mask (product type containing 'mask') is read with
+    read_mask_map instead: a 3D mask gives its mask depth, and the
+    pixels outside the field of view of fov_file are blanked (issue
+    #41). Other maps are read as below and fov_file is ignored.
 
     As in the original package (read_fits_image in Daizhong Liu's
     modules/derived/derived_utils.py), the data are read with
@@ -68,12 +78,17 @@ def read_qa_map(infile=None):
 
     Args:
         infile (str): Name of the FITS file.
+        fov_file (str, optional): For a mask, the derived cube whose
+            field of view is used (see read_mask_map).
 
     Returns:
         tuple: (data, header, input_ndim), where data is the 2D
         array that is plotted, header the FITS header and input_ndim
         the number of dimensions of the data in the file.
     """
+
+    if is_mask_type(determine_product_type(infile=infile)):
+        return (read_mask_map(infile=infile, fov_file=fov_file))
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -89,6 +104,162 @@ def read_qa_map(infile=None):
             data = np.nanmean(data, axis=0)
 
     return (data, header, input_ndim)
+
+
+##############################################################
+# Signal masks (issue #41; not in the original package)
+##############################################################
+
+def is_mask_type(product_type=None):
+    """
+    True if the product type is a signal mask ('mask', 'mask_strict'
+    or 'mask_broad', see determine_product_type).
+    """
+
+    return ('mask' in str(product_type))
+
+
+def get_fov_footprint(cube_file=None):
+    """
+    Return the field of view of a cube as a 2D boolean array: True
+    where at least one channel is finite.
+
+    The pipeline writes the masks as 0/1 integers without NaN, so a
+    mask alone can't tell a pixel outside the field of view from a
+    pixel without signal. The footprint of the cube at the same
+    resolution (handlerDerived makes the mask from it) gives the
+    field of view. The cube is read one channel at a time
+    (utilsQACubePlots.open_qa_cube).
+
+    Args:
+        cube_file (str): Name of the FITS cube.
+
+    Returns:
+        numpy.ndarray: 2D boolean array (ny, nx).
+    """
+
+    with utilsQACubePlots.open_qa_cube(cube_file) as (header, data):
+        footprint = np.zeros(data.shape[1:], dtype=bool)
+        for ichan in range(data.shape[0]):
+            footprint |= np.isfinite(np.asarray(data[ichan]))
+
+    return (footprint)
+
+
+def read_mask_map(infile=None, fov_file=None):
+    """
+    Read a signal mask for the QA plots and return (data, header,
+    input_ndim), like read_qa_map.
+
+    New in the QA (issue #41): the original package plots no pipeline
+    mask (its product types don't match the pipeline mask names).
+
+    - A 3D mask (strict or broad mask) gives its mask depth: the
+      number of masked channels (value > 0) at each pixel, summed
+      over the channels and read one channel at a time. It is not the
+      mean over the channels used for other cubes (read_qa_map).
+    - A 2D mask (flat masks) is read as it is, as float.
+    - If fov_file is given, pixels outside the field of view of that
+      cube (see get_fov_footprint) are NaN, so that they are left out
+      of the plots and of the masked fraction (get_mask_fraction).
+      A footprint with a different shape from the mask is not used
+      (warning).
+
+    Args:
+        infile (str): Name of the FITS mask.
+        fov_file (str, optional): Derived cube at the same resolution
+            as the mask. Defaults to None (all pixels used).
+
+    Returns:
+        tuple: (data, header, input_ndim), where data is the 2D mask
+        depth (3D mask) or the mask (2D mask).
+    """
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        header = fits.getheader(infile)
+
+    input_ndim = int(header.get('NAXIS', 0))
+
+    if input_ndim > 2:
+        with utilsQACubePlots.open_qa_cube(infile) as (header, data):
+            header = header.copy()
+            depth = np.zeros(data.shape[1:], dtype=float)
+            for ichan in range(data.shape[0]):
+                depth += (np.nan_to_num(np.asarray(data[ichan], dtype=float)) > 0)
+        data = depth
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            data = np.asarray(fits.getdata(infile), dtype=float)
+
+    if fov_file is not None:
+        footprint = get_fov_footprint(cube_file=fov_file)
+        if footprint.shape == data.shape:
+            data[~footprint] = np.nan
+        else:
+            logger.warning(
+                "Field of view of %s has shape %s, mask %s has %s; not used"
+                % (fov_file, footprint.shape, infile, data.shape))
+
+    return (data, header, input_ndim)
+
+
+def get_mask_fraction(data=None):
+    """
+    Return (n_fov, n_masked, fraction) for a mask or mask depth map
+    (see read_mask_map): the number of finite pixels (the field of
+    view, if it was given), the number of those with at least one
+    masked channel (value > 0), and their ratio (NaN without finite
+    pixels).
+    """
+
+    finite = np.isfinite(data)
+    n_fov = int(np.count_nonzero(finite))
+    n_masked = int(np.count_nonzero(data[finite] > 0))
+    fraction = n_masked / n_fov if n_fov > 0 else np.nan
+
+    return (n_fov, n_masked, fraction)
+
+
+def get_mask_fraction_text(data=None, input_ndim=None):
+    """
+    One line with the masked fraction of a mask (see
+    get_mask_fraction), for the text boxes of the plots.
+    """
+
+    n_fov, n_masked, fraction = get_mask_fraction(data=data)
+
+    if input_ndim is not None and input_ndim > 2:
+        what = 'with >= 1 masked channel'
+    else:
+        what = 'masked'
+
+    return ('Pixels %s: %d / %d (%.1f%%)' % (what, n_masked, n_fov, 100. * fraction))
+
+
+def add_mask_columns(table=None, data=None, input_ndim=None, fov_file=None):
+    """
+    Add the masked fraction (n_fov, n_masked, masked_fraction, see
+    get_mask_fraction) to the metadata of the QA table of a mask,
+    with the definition of the mask depth for a 3D mask and the cube
+    that gave the field of view (issue #41).
+    """
+
+    n_fov, n_masked, fraction = get_mask_fraction(data=data)
+    table.meta['n_fov'] = n_fov
+    table.meta['n_masked'] = n_masked
+    table.meta['masked_fraction'] = float(fraction)
+    table.meta['fov_file'] = fov_file
+    if input_ndim is not None and input_ndim > 2:
+        table.meta['map_definition'] = MASK_DEPTH_DEFINITION
+
+    return (table)
+
+
+MASK_DEPTH_DEFINITION = (
+    'mask depth: number of masked channels per pixel; NaN outside the '
+    'field of view (issue #41)')
 
 
 ##############################################################
@@ -109,6 +280,11 @@ def determine_product_type(infile=None):
         - The pipeline mask names (_strictmask, _broadmask,
           _flatstrictmask, _flatbroadmask) are now recognised. The
           original only matches '_mask', so they gave 'unknown'.
+
+    Added (issue #41; not in the original): the velocity at the
+    peak ('_vpeak', 'velocity_peak') and from the quadratic fit
+    ('_vquad', 'velocity_quadratic'), and their error maps. They
+    were 'unknown' before; only the titles and tables change.
 
     The type is taken from the file name, not from the moment key,
     so that the plot functions also work on a file alone; the key
@@ -144,6 +320,14 @@ def determine_product_type(infile=None):
         return ('peak_intensity')
     elif '_etpeak' in basename:
         return ('error_peak_intensity')
+    elif '_vpeak' in basename:
+        return ('velocity_peak')
+    elif '_evpeak' in basename:
+        return ('error_velocity_peak')
+    elif '_vquad' in basename:
+        return ('velocity_quadratic')
+    elif '_evquad' in basename:
+        return ('error_velocity_quadratic')
     elif ('_mask' in basename
           or re.search(r'_(flat)?(strict|broad)mask', basename) is not None):
         if '_strict' in basename or 'strictmask' in basename:
@@ -172,6 +356,7 @@ def plot_derived_image(
         outfile_root=None,
         stage='derived',
         res_tag=None,
+        fov_file=None,
         dpi=utilsQA.QA_DPI,
         overwrite=True,
 ):
@@ -189,6 +374,13 @@ def plot_derived_image(
     directory per map (see handlerQA), so that two maps with the same
     product type (e.g. broad_mom0 and strict_mom0, both 'moment_0')
     do not overwrite each other.
+
+    Signal masks (issue #41; new, the original plots no pipeline
+    mask): a 3D mask is shown as its mask depth (see read_mask_map),
+    with the colour range 0 to the largest depth and the colour bar
+    labelled 'Masked channels'; a flat mask keeps the range 0 to 1.
+    Pixels outside the field of view of fov_file are blank, and the
+    text box adds the masked fraction (see get_mask_fraction).
 
     Fixed from the original (issue #23): a map without a celestial
     WCS is drawn with pixel axes. The original's fallback never ran,
@@ -208,6 +400,9 @@ def plot_derived_image(
         res_tag (str, optional): Resolution of the map (e.g. '1as',
             None for the native resolution), stored in the table
             metadata.
+        fov_file (str, optional): For a signal mask, the derived
+            cube whose field of view is used (see read_mask_map);
+            ignored for other maps. Passed by the QA handler.
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
         overwrite (bool, optional): If True, existing outputs are
@@ -231,7 +426,9 @@ def plot_derived_image(
         columns product_type, bunit, nx, ny, vmin and vmax (the
         colour range), and min, max and mean (the values in the
         text box). The stage, res_tag, input file and the number of
-        dimensions of the input are stored in the table metadata.
+        dimensions of the input are stored in the table metadata; for
+        a mask also n_fov, n_masked, masked_fraction and fov_file,
+        and map_definition for a 3D mask (see add_mask_columns).
     """
 
     if stage != 'derived':
@@ -250,7 +447,7 @@ def plot_derived_image(
         logger.error("Input file not found: " + str(infile))
         return (None)
 
-    data, header, input_ndim = read_qa_map(infile=infile)
+    data, header, input_ndim = read_qa_map(infile=infile, fov_file=fov_file)
 
     product_type = determine_product_type(infile=infile)
 
@@ -288,7 +485,17 @@ def plot_derived_image(
     # The original also has a branch for 'moment' types, with the
     # same colour map
 
-    if 'mask' in product_type:
+    # Masks (issue #41): a mask depth map (3D mask) from 0 to the
+    # largest number of masked channels, a flat mask from 0 to 1 as
+    # in the original
+
+    is_mask = is_mask_type(product_type)
+    is_depth = is_mask and input_ndim > 2
+
+    if is_depth:
+        vmin = 0
+        vmax = max(1, data_max) if np.isfinite(data_max) else 1
+    elif is_mask:
         vmin = 0
         vmax = 1
 
@@ -312,7 +519,7 @@ def plot_derived_image(
             im = ax.imshow(data, origin='lower', cmap='viridis', vmin=vmin, vmax=vmax)
 
             cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-            cbar.set_label(bunit)
+            cbar.set_label('Masked channels' if is_depth else bunit)
 
             if has_wcs:
                 ax.coords[0].set_major_formatter('hh:mm:ss.s')
@@ -329,6 +536,8 @@ def plot_derived_image(
             stats_text = 'Min: %.3e\n' % data_min
             stats_text += 'Max: %.3e\n' % data_max
             stats_text += 'Mean: %.3e' % data_mean
+            if is_mask:
+                stats_text += '\n' + get_mask_fraction_text(data=data, input_ndim=input_ndim)
 
             props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
             ax.text(0.02, 0.98, stats_text, transform=ax.transAxes, fontsize=9,
@@ -351,6 +560,9 @@ def plot_derived_image(
             table.meta['res_tag'] = res_tag
             table.meta['infile'] = infile
             table.meta['input_ndim'] = int(input_ndim)
+            if is_mask:
+                add_mask_columns(table=table, data=data, input_ndim=input_ndim,
+                                 fov_file=fov_file)
 
             saved = utilsQA.save_qa_plot(
                 fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
@@ -374,6 +586,7 @@ def plot_derived_histogram(
         outfile_root=None,
         stage='derived',
         res_tag=None,
+        fov_file=None,
         dpi=utilsQA.QA_DPI,
         overwrite=True,
 ):
@@ -389,6 +602,15 @@ def plot_derived_histogram(
     input (the noise cube) is averaged over its first axis (see
     read_qa_map). The original saves the plot as histogram.png; here
     it is {outfile_root}.png, in a directory per map (see handlerQA).
+
+    Signal masks (issue #41; new): a 3D mask gives the histogram of
+    its mask depth (see read_mask_map), one bar per number of masked
+    channels from 1 to the largest depth (bin edges at half
+    integers), without the pixels with no masked channel, which
+    would dwarf the others; the counts stay linear. The statistics
+    in the text box are those of all field-of-view pixels, zeros
+    included, plus the masked fraction (see get_mask_fraction). A
+    flat mask keeps the bins [0, 1, 2] and gets the masked fraction.
 
     The statistics in the text box are those of
     utilsQACubePlots.compute_plane_statistics, which uses the same
@@ -408,6 +630,9 @@ def plot_derived_histogram(
         res_tag (str, optional): Resolution of the map (e.g. '1as',
             None for the native resolution), stored in the table
             metadata.
+        fov_file (str, optional): For a signal mask, the derived
+            cube whose field of view is used (see read_mask_map);
+            ignored for other maps. Passed by the QA handler.
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
         overwrite (bool, optional): If True, existing outputs are
@@ -433,7 +658,9 @@ def plot_derived_histogram(
         matplotlib's hist, i.e. exactly the bars drawn). The text box
         values (n_pixels, mean, median, std), product_type, bunit,
         stage, res_tag and input file are stored in the table
-        metadata.
+        metadata; for a mask also n_fov, n_masked, masked_fraction and
+        fov_file, and map_definition for a 3D mask (see
+        add_mask_columns).
     """
 
     if stage != 'derived':
@@ -452,7 +679,7 @@ def plot_derived_histogram(
         logger.error("Input file not found: " + str(infile))
         return (None)
 
-    data, header, input_ndim = read_qa_map(infile=infile)
+    data, header, input_ndim = read_qa_map(infile=infile, fov_file=fov_file)
 
     valid_data = data[np.isfinite(data)]
 
@@ -463,6 +690,9 @@ def plot_derived_histogram(
     bunit = header.get('BUNIT', '').strip()
 
     stats = utilsQACubePlots.compute_plane_statistics(data=valid_data)
+
+    is_mask = is_mask_type(product_type)
+    is_depth = is_mask and input_ndim > 2
 
     import matplotlib
     import matplotlib.pyplot as plt
@@ -479,7 +709,15 @@ def plot_derived_histogram(
 
         saved = False
         try:
-            if 'mask' in product_type:
+            if is_depth:
+                # Mask depth (issue #41): one bar per number of masked
+                # channels, without the pixels with none (most of the
+                # field of view; their share is in the text box)
+                max_depth = int(np.max(valid_data))
+                bins = np.arange(0.5, max(max_depth, 1) + 1.0, 1.0)
+                counts, edges, _ = ax.hist(valid_data[valid_data >= 1], bins=bins,
+                                           edgecolor='black', alpha=0.7)
+            elif is_mask:
                 bins = [0, 1, 2]
                 counts, edges, _ = ax.hist(valid_data, bins=bins, edgecolor='black', alpha=0.7)
                 ax.set_xticks([0, 1])
@@ -487,7 +725,10 @@ def plot_derived_histogram(
                 n_bins = min(100, int(np.sqrt(len(valid_data))))
                 counts, edges, _ = ax.hist(valid_data, bins=n_bins, edgecolor='black', alpha=0.7)
 
-            ax.set_xlabel('Pixel Value (%s)' % bunit)
+            if is_depth:
+                ax.set_xlabel('Masked channels (pixels with at least one)')
+            else:
+                ax.set_xlabel('Pixel Value (%s)' % bunit)
             ax.set_ylabel('Count')
             ax.set_title('Pixel Value Distribution\n%s' % os.path.basename(infile))
             ax.grid(True, alpha=0.3)
@@ -496,6 +737,8 @@ def plot_derived_histogram(
             stats_text += 'Mean: %.3e\n' % stats['mean']
             stats_text += 'Median: %.3e\n' % stats['median']
             stats_text += 'Std: %.3e' % stats['std']
+            if is_mask:
+                stats_text += '\n' + get_mask_fraction_text(data=data, input_ndim=input_ndim)
 
             props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
             ax.text(0.98, 0.98, stats_text, transform=ax.transAxes, fontsize=9,
@@ -519,6 +762,9 @@ def plot_derived_histogram(
             table.meta['res_tag'] = res_tag
             table.meta['infile'] = infile
             table.meta['input_ndim'] = int(input_ndim)
+            if is_mask:
+                add_mask_columns(table=table, data=data, input_ndim=input_ndim,
+                                 fov_file=fov_file)
 
             saved = utilsQA.save_qa_plot(
                 fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
@@ -619,6 +865,7 @@ def plot_derived_summary(
         outfile_root=None,
         stage='derived',
         res_tag=None,
+        fov_file=None,
         dpi=utilsQA.QA_DPI,
         overwrite=True,
 ):
@@ -638,6 +885,11 @@ def plot_derived_summary(
     derived_summary.png; here it is {outfile_root}.png, in a directory
     per map (see handlerQA).
 
+    Signal masks (issue #41; new): the statistics are those of the
+    mask depth of a 3D mask (see read_mask_map) in the field of view,
+    and the statistics box adds the masked fraction (see
+    get_mask_fraction).
+
     As in the original, a file that cannot be read still gives a
     summary, with the defaults ('unknown', N/A and 0), and a map
     without finite pixels shows N valid pixels 0 and NaN statistics.
@@ -656,6 +908,9 @@ def plot_derived_summary(
         res_tag (str, optional): Resolution of the map (e.g. '1as',
             None for the native resolution), stored in the table
             metadata.
+        fov_file (str, optional): For a signal mask, the derived
+            cube whose field of view is used (see read_mask_map);
+            ignored for other maps. Passed by the QA handler.
         dpi (int, optional): Resolution of the PNG. Defaults to
             utilsQA.QA_DPI (200, as in the original package).
         overwrite (bool, optional): If True, existing outputs are
@@ -679,7 +934,9 @@ def plot_derived_summary(
         values shown: file, product_type, object, telescope, date, nx,
         ny, bmaj_arcsec, bmin_arcsec (as shown, i.e. 0), bpa_deg,
         bunit, n_valid, mean, median, std, min and max. The stage,
-        res_tag and input file are stored in the table metadata.
+        res_tag and input file are stored in the table metadata; for
+        a mask also n_fov, n_masked, masked_fraction and fov_file, and
+        map_definition for a 3D mask (see add_mask_columns).
     """
 
     if stage != 'derived':
@@ -706,8 +963,10 @@ def plot_derived_summary(
 
     # Statistics of the map, or none if it cannot be read
 
+    data = None
+    input_ndim = None
     try:
-        data, header, input_ndim = read_qa_map(infile=infile)
+        data, header, input_ndim = read_qa_map(infile=infile, fov_file=fov_file)
         stats = utilsQACubePlots.compute_plane_statistics(data=data)
     except Exception as e:
         logger.warning("Could not read the data of " + str(infile) + ": " + str(e))
@@ -715,6 +974,13 @@ def plot_derived_summary(
 
     summary_text, stats_text, shown = get_derived_summary_text(
         infile=infile, info=info, stats=stats)
+
+    # Masks (issue #41): the statistics are those of the mask depth
+    # (3D mask) in the field of view, plus the masked fraction
+
+    is_mask = data is not None and is_mask_type(determine_product_type(infile=infile))
+    if is_mask:
+        stats_text += '\n' + get_mask_fraction_text(data=data, input_ndim=input_ndim)
 
     import matplotlib
     import matplotlib.pyplot as plt
@@ -762,6 +1028,9 @@ def plot_derived_summary(
             table.meta['stage'] = stage
             table.meta['res_tag'] = res_tag
             table.meta['infile'] = infile
+            if is_mask:
+                add_mask_columns(table=table, data=data, input_ndim=input_ndim,
+                                 fov_file=fov_file)
 
             saved = utilsQA.save_qa_plot(
                 fig=fig, outfile_root=outfile_root, table=table, dpi=dpi)
