@@ -77,7 +77,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed regression in get_ghz_range_for_line (#409).
 - Remove obsolete keywords so legacy singledish pipeline works again (#410).
 - ``ImagingChunkedHandler`` skips linear mosaic targets rather than crashing (#413).
-- QA beam plot (bugs of the original package): the beam is drawn on axes sized to the beam (beams larger than 1 arcsec ran off the panel), as RA/Dec offsets with east to the left and the position angle measured from north towards east (the ellipse was mirrored), the imaging text box has real line breaks, and the beam area uses the pixel size from the WCS (it was inf for a header with a CD matrix).
 
 ### Dependencies
 - Bump actions/upload-artifact from 6 to 7 (#313).
