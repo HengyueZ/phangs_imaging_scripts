@@ -154,11 +154,13 @@ def read_mask_map(infile=None, fov_file=None):
     New in the QA (issue #41): the original package plots no pipeline
     mask (its product types don't match the pipeline mask names).
 
-    - A 3D mask (strict or broad mask) gives its mask depth: the
+    - A 3D mask (the pipeline writes all its masks as cubes: strict,
+      broad and flat masks) gives its mask depth: the
       number of masked channels (value > 0) at each pixel, summed
       over the channels and read one channel at a time. It is not the
       mean over the channels used for other cubes (read_qa_map).
-    - A 2D mask (flat masks) is read as it is, as float.
+    - A 2D mask (e.g. a mask file made outside the pipeline) is read
+      as it is, as float.
     - If fov_file is given, pixels outside the field of view of that
       cube (see get_fov_footprint) are NaN, so that they are left out
       of the plots and of the masked fraction (get_mask_fraction).
@@ -378,7 +380,7 @@ def plot_derived_image(
     Signal masks (issue #41; new, the original plots no pipeline
     mask): a 3D mask is shown as its mask depth (see read_mask_map),
     with the colour range 0 to the largest depth and the colour bar
-    labelled 'Masked channels'; a flat mask keeps the range 0 to 1.
+    labelled 'Masked channels'; a 2D mask keeps the range 0 to 1.
     Pixels outside the field of view of fov_file are blank, and the
     text box adds the masked fraction (see get_mask_fraction).
 
@@ -486,7 +488,7 @@ def plot_derived_image(
     # same colour map
 
     # Masks (issue #41): a mask depth map (3D mask) from 0 to the
-    # largest number of masked channels, a flat mask from 0 to 1 as
+    # largest number of masked channels, a 2D mask from 0 to 1 as
     # in the original
 
     is_mask = is_mask_type(product_type)
@@ -610,7 +612,7 @@ def plot_derived_histogram(
     would dwarf the others; the counts stay linear. The statistics
     in the text box are those of all field-of-view pixels, zeros
     included, plus the masked fraction (see get_mask_fraction). A
-    flat mask keeps the bins [0, 1, 2] and gets the masked fraction.
+    2D mask keeps the bins [0, 1, 2] and gets the masked fraction.
 
     The statistics in the text box are those of
     utilsQACubePlots.compute_plane_statistics, which uses the same

@@ -388,8 +388,10 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 ext=res_tag + '_' + tag,
                 casa=False)
 
-        # The broad and flat masks are the same for all resolutions
-        # (written once per product, at the native resolution)
+        # The broad and flat masks have no resolution tag in
+        # handlerDerived._fname_dict: one file per product. The flat
+        # masks are rebuilt at every resolution into that one file, so
+        # the file may hold the last resolution built (issue #49).
 
         for tag in ['broadmask', 'flatstrictmask', 'flatbroadmask']:
             fname_dict['derived_' + tag] = utilsFilenames.get_cube_filename(
@@ -941,6 +943,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         as failed; a missing file is reported as skipped (e.g. no flat
         masks).
 
+        The flat masks are checked here, under the native resolution,
+        because there is one file per product. But handlerDerived
+        rebuilds them at every resolution into that file name, so with
+        overwrite=True the file holds the mask of the last resolution
+        it built, not necessarily the native one (pipeline issue #49).
+
         The original package selects the maps by file name pattern
         (QAModule.can_handle in modules/derived/qa_module.py: moment
         maps, peak intensity, equivalent width, noise and masks);
@@ -995,7 +1003,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         skipped, a moment without a file extension in the moment key
         as failed. The checks of a signal mask get the derived cube of
         this resolution as fov_file, which gives the field of view
-        (issue #41).
+        (issue #41); a mask whose cube is missing is skipped.
         """
 
         stage = 'derived'
@@ -1025,6 +1033,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                     stage=stage, target=target, config=config, product=product,
                     res_tag=res_tag, check='all', status='skipped',
                     reason='missing input ' + indir + input_file,
+                    derived_map=this_map)
+                continue
+
+            if this_map.endswith('mask') and not os.path.isfile(fov_file):
+                self._record_qa_result(
+                    stage=stage, target=target, config=config, product=product,
+                    res_tag=res_tag, check='all', status='skipped',
+                    reason='missing field-of-view cube ' + fov_file,
                     derived_map=this_map)
                 continue
 

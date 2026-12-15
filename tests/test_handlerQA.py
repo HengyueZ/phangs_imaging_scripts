@@ -405,6 +405,28 @@ def test_derived_moment_without_ext_failed(key_handler, monkeypatch):
     ]
 
 
+def test_derived_mask_without_fov_cube_skipped(key_handler, monkeypatch):
+    """A mask whose derived cube (its field of view) is missing is skipped
+    with a clear reason, and gets no output directory."""
+
+    _set_test_moments(key_handler, monkeypatch)
+    derived_dir = key_handler.get_derived_dir_for_target(target=_TARGET)
+    os.makedirs(derived_dir, exist_ok=True)
+    fits.PrimaryHDU(np.ones((3, 4, 5), dtype=np.uint8)).writeto(
+        os.path.join(derived_dir, "testgal_C1_co21_strictmask.fits"))
+
+    qa = _qa_handler(key_handler)
+    qa._task_qa_derived_maps(target=_TARGET, config=_CONFIG, product=_PRODUCT,
+                             res_tag=None, indir=derived_dir)
+
+    result = [r for r in qa._qa_results if r["derived_map"] == "strictmask"]
+    assert [(r["check"], r["status"]) for r in result] == [("all", "skipped")]
+    assert result[0]["reason"].startswith("missing field-of-view cube ")
+    assert result[0]["reason"].endswith("testgal_C1_co21.fits")
+    qa_dir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET), "derived")
+    assert not os.path.isdir(os.path.join(qa_dir, "testgal_C1_co21_strictmask"))
+
+
 def test_loop_qa_derived_maps(key_handler, monkeypatch):
     """Each derived map at each resolution gets its own output directory;
     missing maps are skipped."""
