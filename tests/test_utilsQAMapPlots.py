@@ -4,6 +4,7 @@ import os
 
 import numpy as np
 import pytest
+from astropy.io import fits
 from astropy.table import Table
 
 from .qa_test_utils import write_test_map
@@ -27,6 +28,11 @@ from .qa_test_utils import write_test_map
     ("gal_C1_co21_flatstrictmask.fits", "mask_strict"),
     ("gal_C1_co21_flatbroadmask.fits", "mask_broad"),
     ("gal_C1_co21_broad_emom0.fits", "error_moment_0"),
+    # Added in issue #41
+    ("gal_C1_co21_strict_vpeak.fits", "velocity_peak"),
+    ("gal_C1_co21_strict_evpeak.fits", "error_velocity_peak"),
+    ("gal_C1_co21_1as_strict_vquad.fits", "velocity_quadratic"),
+    ("gal_C1_co21_strict_evquad.fits", "error_velocity_quadratic"),
 ])
 def test_determine_product_type(name, expected):
     """Product types from the file name, as in the original, with the bugs
@@ -367,3 +373,238 @@ def test_plot_derived_summary_no_beam_all_nan_unreadable(tmp_path):
     assert row["product_type"] == "unknown"
     assert row["object"] == "N/A"
     assert (row["nx"], row["n_valid"], row["mean"]) == (0, 0, 0.0)
+
+
+##############################################################
+# Signal masks (issue #41)
+##############################################################
+
+def _write_mask_and_cube(tmp_path, name="gal_C1_co21_strictmask.fits"):
+    """A 3D 0/1 uint8 mask, as the pipeline writes it, and a cube on
+    the same grid whose field of view leaves out the first row and the
+    last column (NaN in every channel) and whose last channel is all
+    NaN. Mask depth: 3 at (2, 2), 1 at (3, 1), 0 elsewhere, plus a
+    masked pixel outside the field of view (0, 0)."""
+
+    mask = np.zeros((4, 5, 6), dtype=np.uint8)
+    mask[0:3, 2, 2] = 1
+    mask[1, 3, 1] = 1
+    mask[:, 0, 0] = 1
+    cube = np.ones((4, 5, 6), dtype=np.float32)
+    cube[:, 0, :] = np.nan
+    cube[:, :, -1] = np.nan
+    cube[-1] = np.nan
+    mask_file = str(tmp_path / name)
+    cube_file = str(tmp_path / "gal_C1_co21.fits")
+    fits.PrimaryHDU(mask).writeto(mask_file)
+    fits.PrimaryHDU(cube).writeto(cube_file)
+    return mask_file, cube_file
+
+
+def test_get_fov_footprint(tmp_path):
+    from phangsPipeline import utilsQAMapPlots
+
+    _, cube_file = _write_mask_and_cube(tmp_path)
+    footprint = utilsQAMapPlots.get_fov_footprint(cube_file=cube_file)
+
+    expected = np.ones((5, 6), dtype=bool)
+    expected[0, :] = False
+    expected[:, -1] = False
+    np.testing.assert_array_equal(footprint, expected)
+
+
+def test_read_mask_map_depth_and_fov(tmp_path):
+    """A 3D mask gives the number of masked channels per pixel (a sum, not
+    the channel mean of other cubes), NaN outside the field of view."""
+
+    from phangsPipeline import utilsQAMapPlots
+
+    mask_file, cube_file = _write_mask_and_cube(tmp_path)
+
+    depth, _, input_ndim = utilsQAMapPlots.read_mask_map(infile=mask_file)
+    assert input_ndim == 3
+    np.testing.assert_array_equal(depth, np.sum(fits.getdata(mask_file) > 0, axis=0))
+    assert depth[0, 0] == 4
+
+    depth, _, _ = utilsQAMapPlots.read_mask_map(infile=mask_file, fov_file=cube_file)
+    assert np.all(np.isnan(depth[0, :])) and np.all(np.isnan(depth[:, -1]))
+    assert (depth[2, 2], depth[3, 1], depth[1, 1]) == (3, 1, 0)
+
+    # read_qa_map reads masks this way; other cubes are still averaged
+    data, _, _ = utilsQAMapPlots.read_qa_map(infile=mask_file, fov_file=cube_file)
+    np.testing.assert_array_equal(data, depth)
+
+    assert utilsQAMapPlots.get_mask_fraction(data=depth) == (20, 2, 0.1)
+
+
+def test_read_mask_map_2d_and_wrong_fov(tmp_path):
+    """A 2D mask (not written by the pipeline, whose masks are all cubes)
+    is read as it is; a field of view of another shape is not used."""
+
+    from phangsPipeline import utilsQAMapPlots
+
+    mask_file = str(tmp_path / "gal_C1_co21_broadmask.fits")
+    mask = np.zeros((4, 5), dtype=np.uint8)
+    mask[1, 2] = 1
+    fits.PrimaryHDU(mask).writeto(mask_file)
+    _, cube_file = _write_mask_and_cube(tmp_path)
+
+    data, _, input_ndim = utilsQAMapPlots.read_mask_map(infile=mask_file, fov_file=cube_file)
+    assert input_ndim == 2
+    np.testing.assert_array_equal(data, mask)
+    assert utilsQAMapPlots.get_mask_fraction(data=data) == (20, 1, 0.05)
+
+
+def _write_flat_mask_and_cube(tmp_path, name="gal_C1_co21_flatstrictmask.fits"):
+    """A 3D flat mask as recipe_phangs_flat_mask writes it: a uint8 cube
+    of the cube's shape, with a window of fixed width (3 channels) around
+    a velocity that moves with position (channel 2 + x), ORed with the
+    strict mask. The last column has no velocity field, so no window;
+    one pixel has 2 more strict-mask channels outside its window. Depth:
+    3 in 15 pixels, 5 in 1, 0 in the 4 of the last column; the cube
+    covers all 20 pixels."""
+
+    nz, ny, nx = 10, 4, 5
+    mask = np.zeros((nz, ny, nx), dtype=np.uint8)
+    for x in range(nx - 1):
+        centre = 2 + x
+        mask[centre - 1:centre + 2, :, x] = 1
+    mask[8:10, 1, 0] = 1
+    mask_file = str(tmp_path / name)
+    cube_file = str(tmp_path / "gal_C1_co21.fits")
+    fits.PrimaryHDU(mask).writeto(mask_file)
+    fits.PrimaryHDU(np.ones((nz, ny, nx), dtype=np.float32)).writeto(cube_file)
+    return mask_file, cube_file
+
+
+@pytest.mark.parametrize("name", ["gal_C1_co21_flatstrictmask.fits",
+                                  "gal_C1_co21_flatbroadmask.fits"])
+def test_read_flat_mask_depth(tmp_path, name):
+    """A flat mask is a cube in the pipeline, so it gives its mask depth:
+    the width of the velocity window (plus any strict-mask channels
+    outside it)."""
+
+    from phangsPipeline import utilsQAMapPlots
+
+    mask_file, cube_file = _write_flat_mask_and_cube(tmp_path, name=name)
+    depth, _, input_ndim = utilsQAMapPlots.read_mask_map(infile=mask_file, fov_file=cube_file)
+
+    assert input_ndim == 3
+    expected = np.full((4, 5), 3.0)
+    expected[:, -1] = 0
+    expected[1, 0] = 5
+    np.testing.assert_array_equal(depth, expected)
+    assert utilsQAMapPlots.get_mask_fraction(data=depth) == (20, 16, 0.8)
+
+
+def test_plot_derived_mask_depth(tmp_path):
+    """Image, histogram and summary of a 3D mask: colour range 0 to the
+    largest depth, one bar per depth without the 0 bin, and the masked
+    fraction of the field of view in the tables (issue #41)."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAMapPlots
+
+    mask_file, cube_file = _write_mask_and_cube(tmp_path)
+    root = str(tmp_path / "qa")
+
+    utilsQAMapPlots.plot_derived_image(infile=mask_file, outfile_root=root + "/image",
+                                       fov_file=cube_file)
+    table = Table.read(root + "/image.ecsv")
+    assert (table["vmin"][0], table["vmax"][0]) == (0, 3)
+    assert (table.meta["n_fov"], table.meta["n_masked"]) == (20, 2)
+    assert table.meta["masked_fraction"] == 0.1
+    assert table.meta["fov_file"] == cube_file
+    assert "mask depth" in table.meta["map_definition"]
+
+    utilsQAMapPlots.plot_derived_histogram(infile=mask_file, outfile_root=root + "/histogram",
+                                           fov_file=cube_file)
+    table = Table.read(root + "/histogram.ecsv")
+    np.testing.assert_array_equal(table["bin_lo"], [0.5, 1.5, 2.5])
+    np.testing.assert_array_equal(table["bin_hi"], [1.5, 2.5, 3.5])
+    np.testing.assert_array_equal(table["count"], [1, 0, 1])
+    # The statistics are those of the whole field of view, zeros included
+    assert table.meta["n_pixels"] == 20
+    assert table.meta["n_masked"] == 2
+
+    utilsQAMapPlots.plot_derived_summary(infile=mask_file, outfile_root=root + "/summary",
+                                         fov_file=cube_file)
+    table = Table.read(root + "/summary.ecsv")
+    assert table["n_valid"][0] == 20
+    assert table["max"][0] == 3
+    assert table.meta["masked_fraction"] == 0.1
+
+
+def test_plot_derived_mask_depth_empty(tmp_path):
+    """A 3D mask without signal: depth 0 everywhere, an empty histogram
+    and a masked fraction of 0."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAMapPlots
+
+    mask_file = str(tmp_path / "gal_C1_co21_broadmask.fits")
+    fits.PrimaryHDU(np.zeros((3, 4, 5), dtype=np.uint8)).writeto(mask_file)
+    root = str(tmp_path / "qa")
+
+    utilsQAMapPlots.plot_derived_histogram(infile=mask_file, outfile_root=root + "/histogram")
+    table = Table.read(root + "/histogram.ecsv")
+    np.testing.assert_array_equal(table["count"], [0])
+    assert (table.meta["n_fov"], table.meta["n_masked"], table.meta["masked_fraction"]) == (20, 0, 0)
+    assert table.meta["fov_file"] is None
+
+    utilsQAMapPlots.plot_derived_image(infile=mask_file, outfile_root=root + "/image")
+    table = Table.read(root + "/image.ecsv")
+    assert (table["vmin"][0], table["vmax"][0]) == (0, 1)
+
+
+def test_plot_derived_flat_mask_depth(tmp_path):
+    """Image, histogram and summary of a 3D flat mask: colour range 0 to
+    the largest depth, one bar per depth with the window width the most
+    common, and the masked fraction."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAMapPlots
+
+    mask_file, cube_file = _write_flat_mask_and_cube(tmp_path)
+    root = str(tmp_path / "qa")
+
+    utilsQAMapPlots.plot_derived_image(infile=mask_file, outfile_root=root + "/image",
+                                       fov_file=cube_file)
+    table = Table.read(root + "/image.ecsv")
+    assert (table["vmin"][0], table["vmax"][0]) == (0, 5)
+    assert "mask depth" in table.meta["map_definition"]
+
+    utilsQAMapPlots.plot_derived_histogram(infile=mask_file, outfile_root=root + "/histogram",
+                                           fov_file=cube_file)
+    table = Table.read(root + "/histogram.ecsv")
+    np.testing.assert_array_equal(table["bin_lo"], [0.5, 1.5, 2.5, 3.5, 4.5])
+    np.testing.assert_array_equal(table["count"], [0, 0, 15, 0, 1])
+    assert table.meta["masked_fraction"] == 0.8
+
+    utilsQAMapPlots.plot_derived_summary(infile=mask_file, outfile_root=root + "/summary",
+                                         fov_file=cube_file)
+    table = Table.read(root + "/summary.ecsv")
+    assert (table["n_valid"][0], table["max"][0]) == (20, 5)
+    assert (table.meta["n_fov"], table.meta["n_masked"]) == (20, 16)
+
+
+def test_plot_derived_2d_mask_fraction(tmp_path):
+    """A 2D mask (not written by the pipeline) keeps the 0-1 range and
+    the bins [0, 1, 2], and gets the masked fraction."""
+
+    pytest.importorskip("matplotlib")
+    from phangsPipeline import utilsQAMapPlots
+
+    infile = str(tmp_path / "gal_C1_co21_broadmask.fits")
+    data = np.zeros((4, 5), dtype=np.float32)
+    data[1:3, 1:4] = 1.0
+    write_test_map(infile, data=data)
+    root = str(tmp_path / "qa")
+
+    utilsQAMapPlots.plot_derived_histogram(infile=infile, outfile_root=root + "/histogram")
+    table = Table.read(root + "/histogram.ecsv")
+    np.testing.assert_array_equal(table["bin_lo"], [0, 1])
+    np.testing.assert_array_equal(table["count"], [14, 6])
+    assert table.meta["masked_fraction"] == 0.3
+    assert "map_definition" not in table.meta
+

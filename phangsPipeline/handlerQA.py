@@ -388,10 +388,16 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 ext=res_tag + '_' + tag,
                 casa=False)
 
-        fname_dict['derived_broadmask'] = utilsFilenames.get_cube_filename(
-            target=target, config=config, product=product,
-            ext='broadmask',
-            casa=False)
+        # The broad and flat masks have no resolution tag in
+        # handlerDerived._fname_dict: one file per product. The flat
+        # masks are rebuilt at every resolution into that one file, so
+        # the file may hold the last resolution built (issue #49).
+
+        for tag in ['broadmask', 'flatstrictmask', 'flatbroadmask']:
+            fname_dict['derived_' + tag] = utilsFilenames.get_cube_filename(
+                target=target, config=config, product=product,
+                ext=tag,
+                casa=False)
 
         # Root of the moment map names, as handlerDerived's
         # 'momentroot': the maps are {momentroot}{ext}.fits, with ext
@@ -928,17 +934,28 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         moment list of the derived key, in that order, with file name
         {momentroot}{ext}.fits as written by handlerDerived (e.g.
         ('broad_mom0', 'ngc1097_12m+7m+tp_co21_1as_broad_mom0.fits')),
-        then the noise cube ('noise'). A moment without a file
-        extension in the moment key gets file name None, so that the
-        loop can report it as failed.
+        then the noise cube ('noise'), then the signal masks (issue
+        #41): the strict mask of this resolution ('strictmask'), and
+        at the native resolution only (res_tag None) the masks written
+        once per product ('broadmask', 'flatstrictmask',
+        'flatbroadmask'). A moment without a file extension in the
+        moment key gets file name None, so that the loop can report it
+        as failed; a missing file is reported as skipped (e.g. no flat
+        masks).
+
+        The flat masks are checked here, under the native resolution,
+        because there is one file per product. But handlerDerived
+        rebuilds them at every resolution into that file name, so with
+        overwrite=True the file holds the mask of the last resolution
+        it built, not necessarily the native one (pipeline issue #49).
 
         The original package selects the maps by file name pattern
         (QAModule.can_handle in modules/derived/qa_module.py: moment
         maps, peak intensity, equivalent width, noise and masks);
         here they come from the keys. The error maps (ext_error) are
-        not checked, as in the original. The masks are not checked:
-        the pipeline mask names do not match the original's '_mask'
-        pattern.
+        not checked, as in the original. The original never checks
+        the pipeline masks (their names don't match its '_mask'
+        pattern); they are new here (issue #41).
         """
 
         fname_dict = self._fname_dict(
@@ -960,6 +977,13 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         map_list.append(('noise', fname_dict['derived_noise']))
 
+        # Signal masks (issue #41)
+
+        map_list.append(('strictmask', fname_dict['derived_strictmask']))
+        if res_tag is None:
+            for tag in ['broadmask', 'flatstrictmask', 'flatbroadmask']:
+                map_list.append((tag, fname_dict['derived_' + tag]))
+
         return (map_list)
 
     def _task_qa_derived_maps(
@@ -977,7 +1001,9 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         (see _get_derived_map_list), each written to its own output
         directory (see _get_qa_outdir). A missing map is recorded as
         skipped, a moment without a file extension in the moment key
-        as failed.
+        as failed. The checks of a signal mask get the derived cube of
+        this resolution as fov_file, which gives the field of view
+        (issue #41); a mask whose cube is missing is skipped.
         """
 
         stage = 'derived'
@@ -986,6 +1012,10 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         map_list = self._get_derived_map_list(
             target=target, config=config, product=product, res_tag=res_tag)
+
+        fname_dict = self._fname_dict(
+            target=target, config=config, product=product, res_tag=res_tag)
+        fov_file = indir + fname_dict['derived_cube']
 
         for this_map, input_file in map_list:
 
@@ -1006,6 +1036,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                     derived_map=this_map)
                 continue
 
+            if this_map.endswith('mask') and not os.path.isfile(fov_file):
+                self._record_qa_result(
+                    stage=stage, target=target, config=config, product=product,
+                    res_tag=res_tag, check='all', status='skipped',
+                    reason='missing field-of-view cube ' + fov_file,
+                    derived_map=this_map)
+                continue
+
             outdir = self._get_qa_outdir(
                 target=target, config=config, product=product, stage=stage,
                 res_tag=res_tag, derived_map=this_map)
@@ -1020,10 +1058,16 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 if not os.path.isdir(outdir):
                     os.makedirs(outdir)
 
+            check_kwargs = None
+            if this_map.endswith('mask'):
+                check_kwargs = {check: {'fov_file': fov_file}
+                                for check, _ in QA_CHECKS['derived_maps']}
+
             self._run_qa_checks(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, infile=indir + input_file,
                 outdir=outdir, overwrite=overwrite,
-                checks='derived_maps', derived_map=this_map)
+                checks='derived_maps', derived_map=this_map,
+                check_kwargs=check_kwargs)
 
         return (None)

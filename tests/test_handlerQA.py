@@ -4,6 +4,7 @@ import os
 
 import numpy as np
 import pytest
+from astropy.io import fits
 from astropy.table import Table
 
 from .qa_test_utils import write_test_cube, write_test_map
@@ -313,17 +314,19 @@ def test_loop_qa_derived_resolutions(key_handler, monkeypatch):
     results = _qa_handler(key_handler).loop_qa(do_derived=True)
 
     # 1as is missing on disk (e.g. finer than the native beam) and is skipped.
-    # The key set has no moments, so the only derived map is the noise cube,
-    # which is missing at each resolution whose cube exists.
-    assert [(r["res_tag"], r["derived_map"], r["check"], r["status"]) for r in results] == [
-        (None, None, "beam_info", "done"),
-        (None, "noise", "all", "skipped"),
-        ("0p5as", None, "beam_info", "done"),
-        ("0p5as", "noise", "all", "skipped"),
-        ("1as", None, "all", "skipped"),
-        ("150pc", None, "beam_info", "done"),
-        ("150pc", "noise", "all", "skipped"),
-    ]
+    # The key set has no moments, so the derived maps are the noise cube and
+    # the masks (issue #41), all missing at each resolution whose cube exists;
+    # the broad and flat masks only at the native resolution.
+    no_maps = [(m, "all", "skipped") for m in ["noise", "strictmask"]]
+    native_masks = [(m, "all", "skipped") for m in ["broadmask", "flatstrictmask", "flatbroadmask"]]
+    assert [(r["res_tag"], r["derived_map"], r["check"], r["status"]) for r in results] == (
+        [(None, None, "beam_info", "done")]
+        + [(None,) + x for x in no_maps + native_masks]
+        + [("0p5as", None, "beam_info", "done")]
+        + [("0p5as",) + x for x in no_maps]
+        + [("1as", None, "all", "skipped")]
+        + [("150pc", None, "beam_info", "done")]
+        + [("150pc",) + x for x in no_maps])
 
     qa_dir = key_handler.get_qa_dir_for_target(target=_TARGET)
     for stem, res_tag in [("testgal_C1_co21", None), ("testgal_C1_co21_0p5as", "0p5as"),
@@ -345,17 +348,32 @@ def _set_test_moments(key_handler, monkeypatch):
 
 
 def test_get_derived_map_list(key_handler, monkeypatch):
-    """Map names and files come from the moment key, then the noise cube."""
+    """Map names and files come from the moment key, then the noise cube,
+    then the strict mask; the broad and flat masks only at the native
+    resolution (issue #41)."""
 
     _set_test_moments(key_handler, monkeypatch)
+    qa = _qa_handler(key_handler)
 
-    map_list = _qa_handler(key_handler)._get_derived_map_list(
+    map_list = qa._get_derived_map_list(
         target=_TARGET, config=_CONFIG, product=_PRODUCT, res_tag="1as")
 
     assert map_list == [
         ("broad_mom0", "testgal_C1_co21_1as_broad_mom0.fits"),
         ("strict_mom1", "testgal_C1_co21_1as_strict_mom1.fits"),
         ("noise", "testgal_C1_co21_1as_noise.fits"),
+        ("strictmask", "testgal_C1_co21_1as_strictmask.fits"),
+    ]
+
+    map_list = qa._get_derived_map_list(
+        target=_TARGET, config=_CONFIG, product=_PRODUCT, res_tag=None)
+
+    assert map_list[2:] == [
+        ("noise", "testgal_C1_co21_noise.fits"),
+        ("strictmask", "testgal_C1_co21_strictmask.fits"),
+        ("broadmask", "testgal_C1_co21_broadmask.fits"),
+        ("flatstrictmask", "testgal_C1_co21_flatstrictmask.fits"),
+        ("flatbroadmask", "testgal_C1_co21_flatbroadmask.fits"),
     ]
 
 
@@ -383,7 +401,30 @@ def test_derived_moment_without_ext_failed(key_handler, monkeypatch):
         ("broad_mom0", "all", "skipped"),
         ("badmom", "all", "failed"),
         ("noise", "all", "skipped"),
+        ("strictmask", "all", "skipped"),
     ]
+
+
+def test_derived_mask_without_fov_cube_skipped(key_handler, monkeypatch):
+    """A mask whose derived cube (its field of view) is missing is skipped
+    with a clear reason, and gets no output directory."""
+
+    _set_test_moments(key_handler, monkeypatch)
+    derived_dir = key_handler.get_derived_dir_for_target(target=_TARGET)
+    os.makedirs(derived_dir, exist_ok=True)
+    fits.PrimaryHDU(np.ones((3, 4, 5), dtype=np.uint8)).writeto(
+        os.path.join(derived_dir, "testgal_C1_co21_strictmask.fits"))
+
+    qa = _qa_handler(key_handler)
+    qa._task_qa_derived_maps(target=_TARGET, config=_CONFIG, product=_PRODUCT,
+                             res_tag=None, indir=derived_dir)
+
+    result = [r for r in qa._qa_results if r["derived_map"] == "strictmask"]
+    assert [(r["check"], r["status"]) for r in result] == [("all", "skipped")]
+    assert result[0]["reason"].startswith("missing field-of-view cube ")
+    assert result[0]["reason"].endswith("testgal_C1_co21.fits")
+    qa_dir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET), "derived")
+    assert not os.path.isdir(os.path.join(qa_dir, "testgal_C1_co21_strictmask"))
 
 
 def test_loop_qa_derived_maps(key_handler, monkeypatch):
@@ -408,6 +449,13 @@ def test_loop_qa_derived_maps(key_handler, monkeypatch):
                  "testgal_C1_co21_1as_broad_mom0.fits"]:
         write_test_map(os.path.join(derived_dir, name))
     write_test_cube(os.path.join(derived_dir, "testgal_C1_co21_noise.fits"))
+    # Native strict and broad masks (3D, 0/1 integers as written by the
+    # pipeline); no flat masks, no 1as strict mask
+    mask = np.zeros((3, 4, 5), dtype=np.uint8)
+    mask[:, 1, 1] = 1
+    mask[0, 2, 3] = 1
+    for name in ["testgal_C1_co21_strictmask.fits", "testgal_C1_co21_broadmask.fits"]:
+        fits.PrimaryHDU(mask).writeto(os.path.join(derived_dir, name))
 
     results = _qa_handler(key_handler).loop_qa(do_derived=True)
 
@@ -422,13 +470,31 @@ def test_loop_qa_derived_maps(key_handler, monkeypatch):
         (None, "noise", "image", "done"),
         (None, "noise", "histogram", "done"),
         (None, "noise", "derived_summary", "done"),
+        (None, "strictmask", "image", "done"),
+        (None, "strictmask", "histogram", "done"),
+        (None, "strictmask", "derived_summary", "done"),
+        (None, "broadmask", "image", "done"),
+        (None, "broadmask", "histogram", "done"),
+        (None, "broadmask", "derived_summary", "done"),
+        (None, "flatstrictmask", "all", "skipped"),
+        (None, "flatbroadmask", "all", "skipped"),
         ("1as", None, "beam_info", "done"),
         ("1as", "broad_mom0", "image", "done"),
         ("1as", "broad_mom0", "histogram", "done"),
         ("1as", "broad_mom0", "derived_summary", "done"),
         ("1as", "strict_mom1", "all", "skipped"),
         ("1as", "noise", "all", "skipped"),
+        ("1as", "strictmask", "all", "skipped"),
     ]
+
+    # The mask checks get the native derived cube as field of view (issue #41)
+    qa_dir = key_handler.get_qa_dir_for_target(target=_TARGET)
+    for check in ["image", "histogram", "derived_summary"]:
+        table = Table.read(os.path.join(qa_dir, "derived", "testgal_C1_co21_strictmask",
+                                        check + ".ecsv"))
+        assert table.meta["fov_file"] == os.path.join(
+            os.path.abspath(derived_dir), "testgal_C1_co21.fits")
+        assert (table.meta["n_fov"], table.meta["n_masked"]) == (20, 2)
 
     qa_dir = key_handler.get_qa_dir_for_target(target=_TARGET)
     for stem, product_type, res_tag in [
