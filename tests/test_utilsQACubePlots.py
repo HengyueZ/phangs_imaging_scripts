@@ -688,3 +688,40 @@ def test_plot_summary_closes_figure_on_error(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         utilsQACubePlots.plot_summary(infile=infile, outfile_root=str(tmp_path / "summary"), stage="imaging")
     assert plt.get_fignums() == []
+
+
+@pytest.mark.parametrize("kind", ["float32", "scaled_int16", "uint8"])
+def test_open_qa_cube_reads_channels(tmp_path, kind):
+    """open_qa_cube reads each channel on its own through hdu.section
+    (issue #52): same values as a full read, scaling applied, shape and
+    ndim from the header, and the full data array never loaded."""
+
+    from astropy.io import fits
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "cube.fits")
+    raw = np.arange(3 * 4 * 5).reshape(3, 4, 5)
+    if kind == "float32":
+        hdu = fits.PrimaryHDU(raw.astype(np.float32))
+        hdu.data[1, 2, 2] = np.nan
+    elif kind == "scaled_int16":
+        hdu = fits.PrimaryHDU(raw.astype(np.int16))
+        hdu.header["BSCALE"] = 0.5
+        hdu.header["BZERO"] = 10.0
+    else:
+        hdu = fits.PrimaryHDU((raw % 2).astype(np.uint8))
+    hdu.writeto(infile)
+    expected = fits.getdata(infile)
+
+    with utilsQACubePlots.open_qa_cube(infile=infile) as (header, data):
+        assert data.shape == (3, 4, 5)
+        assert data.ndim == 3 and len(data) == 3
+        for ichan in range(3):
+            plane = np.asarray(data[ichan])
+            assert isinstance(plane, np.ndarray) and not isinstance(plane, np.memmap)
+            np.testing.assert_array_equal(plane, expected[ichan])
+        np.testing.assert_array_equal(np.asarray(data[0:2, 1]), expected[0:2, 1])
+        # Only sections were read, never the whole array
+        assert not data._hdu._data_loaded
+    if kind == "scaled_int16":
+        np.testing.assert_allclose(expected[1, 0, :3], [20.0, 20.5, 21.0])
