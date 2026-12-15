@@ -73,6 +73,12 @@ C_LIGHT_KMS = 299792.458
 
 DEFAULT_MAX_SAMPLES = 20000000
 
+# Percentiles (idl_percentile: percent of the data above) that set the
+# x ranges of the histograms: datahisto [99.5, 0.5], datahisto_zoom
+# [90, 10], residshisto max(|p99|, |p1|).
+
+HISTO_PERCENTILES = {'c1': (99.5, 0.5, 90, 10), 'r1': (99, 1)}
+
 
 ##############################################################
 # Robust statistics (diagnostics/robust_stats.py)
@@ -905,7 +911,9 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
     c1_stats_quarter, c1_stats_nosignal, n1_stats, n1_stats_quarter,
     avn1_stats, avn1_stats_quarter, r1_stats, r1_stats_quarter); and
     avnoise_map. New: 'sampling', the sample size and stride of each
-    whole-cube set (see Sampler), and 'max_samples'.
+    whole-cube set (see Sampler), 'max_samples', and c1_percentiles
+    and r1_percentiles (dicts percent -> idl_percentile value, for the
+    x ranges of the histograms, see HISTO_PERCENTILES).
 
     Args:
         cube_file (str): Data cube.
@@ -992,8 +1000,12 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
            'r1_totflux_nosignalmask': 0.0, 'r1_peak_nosignalmask': -np.inf}
     n_any = {'c1': 0, 'c1_sig': 0, 'c1_nosig': 0, 'r1': 0, 'r1_sig': 0, 'r1_nosig': 0}
 
-    n1_sum = np.zeros((ny, nx), dtype=np.float64)
-    n1_count = np.zeros((ny, nx), dtype=np.int64)
+    # Channel-averaged noise map, as np.nanmean(n1, axis=0) of the
+    # original: the planes added one by one in the dtype of the noise
+    # (float32, or float64 once converted to Jy/beam), then divided by
+    # the number of finite values
+    n1_sum = None
+    n1_count = np.zeros((ny, nx), dtype=np.intp)
 
     def _add_total(key, values, nkey):
         if values.size:
@@ -1066,7 +1078,9 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
                 samplers['r1_quarter'].add(r1p[qy, qx])
 
             n1f = np.isfinite(n1p)
-            n1_sum[n1f] += n1p[n1f]
+            if n1_sum is None:
+                n1_sum = np.zeros((ny, nx), dtype=n1p.dtype)
+            n1_sum += np.where(n1f, n1p, 0)
             n1_count += n1f
 
     for k, v in stats.items():
@@ -1127,8 +1141,11 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        avn1 = (n1_sum / n1_count).astype(np.float32)
-    avn1[n1_count == 0] = np.nan
+        if n1_sum is None:
+            n1_sum = np.zeros((ny, nx), dtype=np.float32)
+        # In place, as numpy's nanmean (0 / 0 gives NaN)
+        avn1 = n1_sum
+        np.true_divide(avn1, n1_count, out=avn1, casting='unsafe')
     cstr['avn1_stats'] = basic_stats(avn1)
     cstr['avn1_stats_quarter'] = basic_stats(avn1[inner_quarter_slices((1,) + avn1.shape)[1:]])
 
@@ -1137,6 +1154,21 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
         cstr['r1_stats_quarter'] = samplers['r1_quarter'].basic_stats()
 
     cstr['avnoise_map'] = avn1
+
+    # New: the percentiles that set the x ranges of the histograms
+    # (datahisto, datahisto_zoom, residshisto; the original calls
+    # idl_percentile on the full cube in the plot functions). From the
+    # same values as the median and rms, so exact unless sampled.
+
+    cstr['c1_percentiles'] = {}
+    c1_values = samplers['c1'].values()
+    for perc in HISTO_PERCENTILES['c1']:
+        cstr['c1_percentiles'][perc] = idl_percentile(c1_values, perc)
+    if has_r1:
+        cstr['r1_percentiles'] = {}
+        r1_values = samplers['r1'].values()
+        for perc in HISTO_PERCENTILES['r1']:
+            cstr['r1_percentiles'][perc] = idl_percentile(r1_values, perc)
 
     cstr['max_samples'] = max_samples
     cstr['sampling'] = {name: s.info() for name, s in samplers.items()}
@@ -1150,3 +1182,123 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
                 % (nchans, rms0, cstr['c1_bunit']))
 
     return (cstr)
+
+
+##############################################################
+# Histograms (second pass)
+##############################################################
+
+def histogram_nbins(size, per_bin):
+    """
+    Number of bins of the cube_show histograms, as in the original:
+    max(round(size / per_bin), 10), where size counts the NaN pixels
+    too (bug kept, issue #37). per_bin is 1e3 (data, residual, average
+    noise map) or 1e4 (noise cube).
+    """
+    return (int(max(round(size / per_bin), 10)))
+
+
+class _Histogram(object):
+    """
+    np.histogram of a set of values accumulated channel by channel,
+    with the bins of one np.histogram call on the whole set (fixed
+    range and number of bins): each value falls in the same bin, so
+    the counts are exactly those of the original.
+    """
+
+    def __init__(self, nbins, value_range, names):
+        self.nbins = int(nbins)
+        self.range = (float(value_range[0]), float(value_range[1]))
+        self.counts = {name: np.zeros(self.nbins, dtype=np.int64) for name in names}
+        self.edges = None
+
+    def add(self, name, values):
+        v = np.asarray(values).ravel()
+        v = v[np.isfinite(v)]
+        if self.edges is None:
+            # The bin edges depend on the dtype of the values, as in
+            # np.histogram (float32 data give float32 edges)
+            _, self.edges = np.histogram(v[:0], bins=self.nbins, range=self.range)
+        if v.size:
+            h, _ = np.histogram(v, bins=self.nbins, range=self.range)
+            self.counts[name] += h
+
+    def result(self):
+        return ({'nbins': self.nbins, 'range': self.range, 'edges': self.edges,
+                 'counts': self.counts})
+
+
+def compute_cube_show_histograms(inputs, cstr):
+    """
+    Exact histograms of the cube_show histogram plots (port of the
+    histogram part of plot_data_histograms, plot_residuals_histogram,
+    plot_noise_cube_histogram and plot_avnoise_histogram), in a second
+    pass over the channels: the range is the exact min and max from
+    compute_cube_show_stats, the number of bins histogram_nbins of the
+    full cube size.
+
+    Args:
+        inputs (CubeShowInputs): The opened inputs (in a with block).
+        cstr (dict): compute_cube_show_stats of the same inputs.
+
+    Returns:
+        dict: 'data' (counts 'all', 'quarter'), 'resid' ('all',
+        'quarter', 'outside_mask': the residuals outside the mask, as
+        in the original), 'noise' ('all', 'quarter') and 'avnoise'
+        ('all', 'quarter'); each with 'nbins', 'range' and 'edges', or
+        None if the set has no finite value (or no residual cube).
+    """
+
+    nchans, ny, nx = inputs.shape
+    size = nchans * ny * nx
+    qsl = inner_quarter_slices(inputs.shape)
+    qy, qx = qsl[1], qsl[2]
+
+    hists = {}
+    if cstr['c1_stats']['ndata'] > 0:
+        hists['data'] = _Histogram(histogram_nbins(size, 1.e3),
+                                   (cstr['c1_stats']['min'], cstr['c1_stats']['max']),
+                                   ['all', 'quarter'])
+    if inputs.has_residual and cstr['r1_stats']['ndata'] > 0:
+        hists['resid'] = _Histogram(histogram_nbins(size, 1.e3),
+                                    (cstr['r1_stats']['min'], cstr['r1_stats']['max']),
+                                    ['all', 'quarter', 'outside_mask'])
+    if cstr['n1_stats']['ndata'] > 0:
+        hists['noise'] = _Histogram(histogram_nbins(size, 1.e4),
+                                    (cstr['n1_stats']['min'], cstr['n1_stats']['max']),
+                                    ['all', 'quarter'])
+
+    if hists:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            for i in range(nchans):
+                c1p, n1p, m1p, r1p = inputs.get_planes(i)
+                if 'data' in hists:
+                    hists['data'].add('all', c1p)
+                    hists['data'].add('quarter', c1p[qy, qx])
+                if 'resid' in hists:
+                    hists['resid'].add('all', r1p)
+                    hists['resid'].add('quarter', r1p[qy, qx])
+                    hists['resid'].add('outside_mask', r1p[~m1p])
+                if 'noise' in hists:
+                    hists['noise'].add('all', n1p)
+                    hists['noise'].add('quarter', n1p[qy, qx])
+
+    # The channel-averaged noise map is in memory: one call, as in the
+    # original
+
+    avn1 = cstr['avnoise_map']
+    if np.any(np.isfinite(avn1)):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            h = _Histogram(histogram_nbins(avn1.size, 1.e3),
+                           (float(np.nanmin(avn1)), float(np.nanmax(avn1))),
+                           ['all', 'quarter'])
+            h.add('all', avn1)
+            h.add('quarter', avn1[inner_quarter_slices((1,) + avn1.shape)[1:]])
+        hists['avnoise'] = h
+
+    out = {}
+    for key in ('data', 'resid', 'noise', 'avnoise'):
+        out[key] = hists[key].result() if key in hists else None
+    return (out)

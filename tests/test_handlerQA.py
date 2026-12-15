@@ -204,6 +204,8 @@ def test_loop_qa_found_input(key_handler):
     assert [(r["check"], r["status"]) for r in results] == [
         ("associated_files", "failed"),
         ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done"),
+        ("datahisto", "done"), ("datahisto_zoom", "done"), ("residshisto", "skipped"),
+        ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
         ("summary", "done")]
     assert results[0]["reason"] == (
         "missing residual (testgal_C1_co21_residual.fits), mask (testgal_C1_co21_mask.fits), "
@@ -248,14 +250,17 @@ def test_loop_qa_existing_output_skipped(key_handler):
     assert [(r["check"], r["status"]) for r in results] == [
         ("associated_files", "failed"),
         ("cube_statistics", "skipped"), ("beam_info", "skipped"), ("channel_maps", "skipped"),
+        ("datahisto", "skipped"), ("datahisto_zoom", "skipped"), ("residshisto", "skipped"),
+        ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
         ("summary", "skipped")]
-    assert results[1]["reason"].startswith("output exists")
-    assert results[3]["reason"].startswith("output exists")
-    assert results[4]["reason"].startswith("output exists")
+    for i in [1, 3, 4, 5, 9]:
+        assert results[i]["reason"].startswith("output exists")
 
     # The default remakes them
     results = qa_handler.loop_qa(do_imaging=True)
-    assert [r["status"] for r in results] == ["failed", "done", "skipped", "done", "done"]
+    assert [r["status"] for r in results] == [
+        "failed", "done", "skipped", "done", "done", "done", "skipped", "skipped", "skipped",
+        "done"]
 
 
 def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
@@ -274,6 +279,8 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
     assert [(r["check"], r["status"]) for r in results] == [
         ("associated_files", "failed"),
         ("cube_statistics", "failed"), ("beam_info", "skipped"), ("channel_maps", "failed"),
+        ("datahisto", "failed"), ("datahisto_zoom", "failed"), ("residshisto", "skipped"),
+        ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
         ("summary", "failed")]
 
 
@@ -291,6 +298,8 @@ def test_loop_qa_unreadable_input(key_handler):
     assert [(r["check"], r["status"]) for r in results] == [
         ("associated_files", "failed"),
         ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed"),
+        ("datahisto", "failed"), ("datahisto_zoom", "failed"),
+        ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
         ("summary", "done")]
 
 
@@ -643,7 +652,7 @@ def test_associated_files_dry_run(key_handler):
     write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
 
     results = _qa_handler(key_handler, dry_run=True).loop_qa(do_imaging=True)
-    assert [r["status"] for r in results] == ["skipped"] * 5
+    assert [r["status"] for r in results] == ["skipped"] * 10
     assert results[0]["check"] == "associated_files"
 
 
@@ -769,3 +778,54 @@ def test_derived_mask_extra_ext_without_unsuffixed_cube(key_handler, monkeypatch
     assert [(r["check"], r["status"], r["extra_ext"]) for r in result] == [
         ("all", "skipped", "_prior")]
     assert result[0]["reason"].endswith("testgal_C1_co21.fits")
+
+
+def test_cube_show_inputs_from_keys(key_handler):
+    """The cube_show checks share one CubeShowData per cube, with the
+    files of the original's discover_associated_products: the derived
+    noise cube; for imaging the clean mask, else the derived strict
+    mask; for postprocess the strict mask, else the broad mask."""
+
+    from phangsPipeline.handlerQA import CUBE_SHOW_CHECKS
+
+    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+    derived_dir = key_handler.get_derived_dir_for_target(target=_TARGET)
+    for d in (imaging_dir, derived_dir):
+        os.makedirs(d, exist_ok=True)
+    stem = "testgal_C1_co21"
+    for f in [imaging_dir + "/" + stem + "_residual.fits",
+              derived_dir + "/" + stem + "_noise.fits",
+              derived_dir + "/" + stem + "_strictmask.fits",
+              derived_dir + "/" + stem + "_broadmask.fits"]:
+        write_test_cube(f)
+
+    qa_handler = _qa_handler(key_handler)
+    fname_dict = qa_handler._fname_dict(target=_TARGET, config=_CONFIG, product=_PRODUCT)
+
+    def _inputs(stage, associated):
+        kw = qa_handler._cube_show_check_kwargs(
+            stage=stage, target=_TARGET, config=_CONFIG, product=_PRODUCT,
+            infile="cube.fits", fname_dict=fname_dict, associated_files=associated)
+        assert sorted(kw) == sorted(CUBE_SHOW_CHECKS)
+        shared = {id(v["cube_show"]) for v in kw.values()}
+        assert len(shared) == 1
+        return kw["datahisto"]["cube_show"]
+
+    imaging_assoc = {t: os.path.join(imaging_dir, stem + "_" + t + ".fits")
+                     for t in ["residual", "mask", "pb"]}
+    cs = _inputs("imaging", imaging_assoc)
+    assert os.path.basename(cs.noise_file) == stem + "_noise.fits"
+    assert os.path.basename(cs.mask_file) == stem + "_strictmask.fits"
+    assert os.path.basename(cs.residual_file) == stem + "_residual.fits"
+    assert cs.pb_file == ""
+
+    write_test_cube(imaging_assoc["mask"])
+    cs = _inputs("imaging", imaging_assoc)
+    assert cs.mask_file == imaging_assoc["mask"]
+
+    cs = _inputs("postprocess", {"pb": "missing_pb.fits"})
+    assert os.path.basename(cs.mask_file) == stem + "_strictmask.fits"
+    assert cs.residual_file == "" and cs.pb_file == ""
+    os.remove(derived_dir + "/" + stem + "_strictmask.fits")
+    cs = _inputs("postprocess", {"pb": "missing_pb.fits"})
+    assert os.path.basename(cs.mask_file) == stem + "_broadmask.fits"

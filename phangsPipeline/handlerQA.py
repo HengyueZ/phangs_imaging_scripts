@@ -66,6 +66,8 @@ from . import handlerTemplate
 from . import utilsFilenames
 from . import utilsQA
 from . import utilsQACubePlots
+from . import utilsQACubeShow
+from . import utilsQACubeShowPlots
 from . import utilsQAMapPlots
 
 logger = logging.getLogger(__name__)
@@ -90,12 +92,21 @@ QA_CHECKS = {
         ('cube_statistics', utilsQACubePlots.plot_cube_statistics),  # issue #5
         ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
         ('channel_maps', utilsQACubePlots.plot_channel_maps),  # issue #10
+        ('datahisto', utilsQACubeShowPlots.plot_cube_show_datahisto),  # issue #26
+        ('datahisto_zoom', utilsQACubeShowPlots.plot_cube_show_datahisto_zoom),  # issue #26
+        ('residshisto', utilsQACubeShowPlots.plot_cube_show_residshisto),  # issue #27
+        ('noisehisto', utilsQACubeShowPlots.plot_cube_show_noisehisto),  # issue #28
+        ('avnoisehisto', utilsQACubeShowPlots.plot_cube_show_avnoisehisto),  # issue #29
         ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'postprocess': [
         ('cube_statistics', utilsQACubePlots.plot_cube_statistics),  # issue #5
         ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
         ('channel_maps', utilsQACubePlots.plot_channel_maps),  # issue #10
+        ('datahisto', utilsQACubeShowPlots.plot_cube_show_datahisto),  # issue #26
+        ('datahisto_zoom', utilsQACubeShowPlots.plot_cube_show_datahisto_zoom),  # issue #26
+        ('noisehisto', utilsQACubeShowPlots.plot_cube_show_noisehisto),  # issue #28
+        ('avnoisehisto', utilsQACubeShowPlots.plot_cube_show_avnoisehisto),  # issue #29
         ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'derived': [
@@ -109,6 +120,13 @@ QA_CHECKS = {
         ('derived_summary', utilsQAMapPlots.plot_derived_summary),  # issue #22
     ],
 }
+
+# The cube_show checks (issues #25-#36): they share the statistics of
+# their cube (utilsQACubeShowPlots.CubeShowData), computed once per
+# cube when the first of them runs (decided 2026-12-14, QA_PLAN §9)
+
+CUBE_SHOW_CHECKS = ['datahisto', 'datahisto_zoom', 'residshisto', 'noisehisto',
+                    'avnoisehisto']
 
 
 class QAHandler(handlerTemplate.HandlerTemplate):
@@ -817,6 +835,68 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         return (outdir)
 
+    def _cube_show_check_kwargs(
+            self,
+            stage=None,
+            target=None,
+            config=None,
+            product=None,
+            infile=None,
+            fname_dict=None,
+            associated_files=None,
+    ):
+        """
+        Keyword arguments of the cube_show checks (CUBE_SHOW_CHECKS) of
+        one cube: one shared utilsQACubeShowPlots.CubeShowData, so the
+        statistics are computed once per cube, when the first
+        cube_show check runs, and freed after the stage.
+
+        The files, as the original (discover_associated_products in
+        diagnostics/cube_show_qa.py) but from the keys instead of a
+        search: the noise cube is the derived noise cube of the same
+        target, config and product at the native resolution; the mask
+        is, for the imaging stage, the clean mask next to the cube,
+        else the derived strict mask, and for the postprocess stage the
+        derived strict mask, else the broad mask; the residual (imaging
+        only) and pb are the associated files.
+        """
+
+        derived_dir = self._kh.get_derived_dir_for_target(target=target, changeto=False)
+        if derived_dir is not None:
+            derived_dir = os.path.abspath(derived_dir) + '/'
+            noise_file = derived_dir + fname_dict['derived_noise']
+            strictmask = derived_dir + fname_dict['derived_strictmask']
+            broadmask = derived_dir + fname_dict['derived_broadmask']
+        else:
+            noise_file = strictmask = broadmask = ''
+
+        if stage == 'imaging':
+            residual_file = associated_files.get('residual') or ''
+            mask_file = associated_files.get('mask') or ''
+            if not os.path.isfile(mask_file):
+                mask_file = strictmask
+        else:
+            residual_file = ''
+            mask_file = strictmask
+            if not os.path.isfile(mask_file):
+                mask_file = broadmask
+        pb_file = associated_files.get('pb') or ''
+
+        def _existing(fname):
+            return (fname if fname and os.path.isfile(fname) else '')
+
+        cube_show = utilsQACubeShowPlots.CubeShowData(
+            cube_file=infile, noise_file=_existing(noise_file),
+            mask_file=_existing(mask_file), residual_file=_existing(residual_file),
+            pb_file=_existing(pb_file), galaxy=target,
+            max_samples=utilsQACubeShow.DEFAULT_MAX_SAMPLES)
+
+        logger.info("cube_show inputs: noise " + (cube_show.noise_file or '(none)')
+                    + ", mask " + (cube_show.mask_file or '(none)')
+                    + ", residual " + (cube_show.residual_file or '(none)'))
+
+        return ({check: {'cube_show': cube_show} for check in CUBE_SHOW_CHECKS})
+
     def task_qa_imaging(
             self,
             target=None,
@@ -871,11 +951,17 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         # Run the QA checks of this stage (QA_CHECKS)
 
+        infile = os.path.abspath(indir) + '/' + input_file
+        check_kwargs = self._cube_show_check_kwargs(
+            stage=stage, target=target, config=config, product=product,
+            infile=infile, fname_dict=fname_dict,
+            associated_files=associated_files)
+        check_kwargs['summary'] = {'associated_files': associated_files}
+
         self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
-            infile=os.path.abspath(indir) + '/' + input_file,
-            outdir=outdir, overwrite=overwrite,
-            check_kwargs={'summary': {'associated_files': associated_files}})
+            infile=infile, outdir=outdir, overwrite=overwrite,
+            check_kwargs=check_kwargs)
 
         return (None)
 
@@ -919,11 +1005,17 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         # Run the QA checks of this stage (QA_CHECKS)
 
+        infile = os.path.abspath(indir) + '/' + input_file
+        check_kwargs = self._cube_show_check_kwargs(
+            stage=stage, target=target, config=config, product=product,
+            infile=infile, fname_dict=fname_dict,
+            associated_files=associated_files)
+        check_kwargs['summary'] = {'associated_files': associated_files}
+
         self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
-            infile=os.path.abspath(indir) + '/' + input_file,
-            outdir=outdir, overwrite=overwrite,
-            check_kwargs={'summary': {'associated_files': associated_files}})
+            infile=infile, outdir=outdir, overwrite=overwrite,
+            check_kwargs=check_kwargs)
 
         return (None)
 
