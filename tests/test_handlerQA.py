@@ -645,3 +645,127 @@ def test_associated_files_dry_run(key_handler):
     results = _qa_handler(key_handler, dry_run=True).loop_qa(do_imaging=True)
     assert [r["status"] for r in results] == ["skipped"] * 5
     assert results[0]["check"] == "associated_files"
+
+
+##############################################################
+# extra_ext of the derived products (issue #16)
+##############################################################
+
+@pytest.mark.parametrize("res_tag", [None, "1as"])
+@pytest.mark.parametrize("extra_ext", ["", "_prior", "prior_co21"])
+def test_fname_dict_extra_ext_matches_handler_derived(key_handler, res_tag, extra_ext):
+    """With extra_ext, the derived names are the ones handlerDerived writes:
+    the cube and moment root with the suffix (its tasks pass extra_ext_out),
+    the noise cube and the strict and flat masks without it (extra_ext_in).
+    The broad mask is the one task_generate_moments reads (extra_ext_out),
+    because that is the mask the suffixed moments are made with."""
+
+    from phangsPipeline.handlerDerived import DerivedHandler
+
+    dh = DerivedHandler(key_handler=key_handler)
+    written_out = dh._fname_dict(target=_TARGET, config=_CONFIG, product=_PRODUCT,
+                                 res_tag=res_tag, extra_ext_out=extra_ext)
+    written_in = dh._fname_dict(target=_TARGET, config=_CONFIG, product=_PRODUCT,
+                                res_tag=res_tag, extra_ext_in=extra_ext)
+
+    fname_dict = _qa_handler(key_handler)._fname_dict(
+        target=_TARGET, config=_CONFIG, product=_PRODUCT, res_tag=res_tag,
+        extra_ext=extra_ext)
+
+    assert fname_dict["derived_cube"] == written_out["cube"]
+    assert fname_dict["derived_momentroot"] == written_out["momentroot"]
+    assert fname_dict["derived_cube_noext"] == written_in["cube"]
+    for tag in ["noise", "strictmask", "flatstrictmask", "flatbroadmask"]:
+        assert fname_dict["derived_" + tag] == written_in[tag]
+    # As task_generate_moments: the broad mask from the extra_ext_out names
+    assert fname_dict["derived_broadmask"] == written_out["broadmask"]
+    # The imaging and postprocess names don't change
+    assert fname_dict["postprocess_cube"] == "testgal_C1_co21_pbcorr_trimmed_k.fits"
+
+
+def test_loop_qa_derived_extra_ext(key_handler, monkeypatch):
+    """loop_qa(extra_ext=...) finds the suffixed cube and moment maps and the
+    unsuffixed noise cube and masks, writes to output directories with the
+    suffix, and records extra_ext in the results (issue #16)."""
+
+    pytest.importorskip("matplotlib")
+
+    _set_test_moments(key_handler, monkeypatch)
+    monkeypatch.setattr(key_handler, "get_ang_res_dict",
+                        lambda config=None, product=None: {})
+    monkeypatch.setattr(key_handler, "get_phys_res_dict",
+                        lambda config=None, product=None: {})
+
+    derived_dir = key_handler.get_derived_dir_for_target(target=_TARGET)
+    os.makedirs(derived_dir, exist_ok=True)
+    bmaj = 0.5 / 3600.0
+    # As handlerDerived writes them with extra_ext='_prior'
+    for name in ["testgal_C1_co21.fits", "testgal_C1_co21_prior.fits"]:
+        write_test_cube(os.path.join(derived_dir, name), beam=(bmaj, bmaj, 0.0))
+    write_test_map(os.path.join(derived_dir, "testgal_C1_co21_prior_broad_mom0.fits"))
+    write_test_cube(os.path.join(derived_dir, "testgal_C1_co21_noise.fits"))
+    mask = np.zeros((3, 4, 5), dtype=np.uint8)
+    mask[:, 1, 1] = 1
+    fits.PrimaryHDU(mask).writeto(os.path.join(derived_dir, "testgal_C1_co21_strictmask.fits"))
+    # The prior mask, under the name the suffixed moments read; the
+    # unsuffixed broad mask is not checked in this context
+    fits.PrimaryHDU(mask).writeto(
+        os.path.join(derived_dir, "testgal_C1_co21_prior_broadmask.fits"))
+    fits.PrimaryHDU(mask).writeto(os.path.join(derived_dir, "testgal_C1_co21_broadmask.fits"))
+
+    results = _qa_handler(key_handler).loop_qa(do_derived=True, extra_ext="_prior")
+
+    assert all(r["extra_ext"] == "_prior" for r in results)
+    assert [(r["derived_map"], r["check"], r["status"]) for r in results] == [
+        (None, "beam_info", "done"),
+        ("broad_mom0", "image", "done"),
+        ("broad_mom0", "histogram", "done"),
+        ("broad_mom0", "derived_summary", "done"),
+        ("strict_mom1", "all", "skipped"),
+        ("noise", "image", "done"),
+        ("noise", "histogram", "done"),
+        ("noise", "derived_summary", "done"),
+        ("strictmask", "image", "done"),
+        ("strictmask", "histogram", "done"),
+        ("strictmask", "derived_summary", "done"),
+        ("broadmask", "image", "done"),
+        ("broadmask", "histogram", "done"),
+        ("broadmask", "derived_summary", "done"),
+        ("flatstrictmask", "all", "skipped"),
+        ("flatbroadmask", "all", "skipped"),
+    ]
+
+    qa_dir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET), "derived")
+    assert sorted(os.listdir(qa_dir)) == [
+        "testgal_C1_co21_prior", "testgal_C1_co21_prior_broad_mom0",
+        "testgal_C1_co21_prior_broadmask", "testgal_C1_co21_prior_noise",
+        "testgal_C1_co21_prior_strictmask"]
+    table = Table.read(os.path.join(qa_dir, "testgal_C1_co21_prior_broadmask", "image.ecsv"))
+    assert table.meta["infile"].endswith("testgal_C1_co21_prior_broadmask.fits")
+    table = Table.read(os.path.join(qa_dir, "testgal_C1_co21_prior", "beam_info.ecsv"))
+    assert table.meta["infile"].endswith("testgal_C1_co21_prior.fits")
+    # The mask's field of view comes from the cube it was made from
+    table = Table.read(os.path.join(qa_dir, "testgal_C1_co21_prior_strictmask", "image.ecsv"))
+    assert table.meta["fov_file"].endswith("testgal_C1_co21.fits")
+
+
+def test_derived_mask_extra_ext_without_unsuffixed_cube(key_handler, monkeypatch):
+    """With extra_ext, the masks' field of view is the unsuffixed cube; if
+    only the suffixed cube exists, the masks are skipped with that reason
+    and the result keeps extra_ext (issue #16)."""
+
+    _set_test_moments(key_handler, monkeypatch)
+    derived_dir = key_handler.get_derived_dir_for_target(target=_TARGET)
+    os.makedirs(derived_dir, exist_ok=True)
+    write_test_cube(os.path.join(derived_dir, "testgal_C1_co21_prior.fits"))
+    fits.PrimaryHDU(np.ones((3, 4, 5), dtype=np.uint8)).writeto(
+        os.path.join(derived_dir, "testgal_C1_co21_strictmask.fits"))
+
+    qa = _qa_handler(key_handler)
+    qa._task_qa_derived_maps(target=_TARGET, config=_CONFIG, product=_PRODUCT,
+                             res_tag=None, indir=derived_dir, extra_ext="_prior")
+
+    result = [r for r in qa._qa_results if r["derived_map"] == "strictmask"]
+    assert [(r["check"], r["status"], r["extra_ext"]) for r in result] == [
+        ("all", "skipped", "_prior")]
+    assert result[0]["reason"].endswith("testgal_C1_co21.fits")
