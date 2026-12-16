@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add QA plots of each derived map (moment maps and the noise cube, at each resolution), ported from the same package (``utilsQAMapPlots``): an image of the map, a histogram of its pixel values and a text summary (header values and statistics).
 - Add the signal masks (strict mask at each resolution; broad and flat masks) to the derived-map QA plots: a 3D mask is shown as the number of masked channels at each pixel, with the fraction of the field of view that has at least one masked channel.
 - Add an ``extra_ext`` argument to ``QAHandler.loop_qa``, for derived products made with a filename suffix (``DerivedHandler.loop_derive_products(extra_ext=...)``).
+- Add the per-channel images, spectra and quality metrics of the imaging and postprocessed cubes and the quality metrics of the derived maps, ported from the same package (``utilsQACubeReport``).
 - Add the "cube_show" QA histograms of the imaging and postprocessed cubes (data, residual, noise and channel-averaged noise), ported from the same package (``utilsQACubeShow``, ``utilsQACubeShowPlots``), with statistics computed once per cube, one channel at a time.
 - Add the "cube_show" density spectra, rms per channel, moment-0 maps and per-channel maps of the imaging and postprocessed cubes, ported from the same package (``utilsQACubeShowPlots``).
 - Add the per-channel panel figures of the imaging and postprocessed cubes and step plots of their per-channel diagnostics, ported from the same package (``utilsQAChannelPanels``).

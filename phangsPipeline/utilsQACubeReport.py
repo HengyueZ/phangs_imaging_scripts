@@ -1,0 +1,958 @@
+"""utilsQACubeReport
+
+The per-cube products of the original's interactive report: one image
+per channel (channel_images, issue #59), the spectra of the cube
+(spectra, #60) and the quality metrics of each cube or map
+(quality_metrics, #61), for the imaging and postprocess stages, and
+the quality metrics of each derived map.
+
+Ported from the PHANGS-ALMA QA pipeline (phangs_alma_qa_pipeline) by
+Daizhong Liu:
+    modules/imaging/imaging_plots.py       generate_channel_images,
+                                           extract_spectra
+    modules/postprocess/postprocess_plots.py
+                                           generate_channel_images,
+                                           extract_spectra
+    modules/imaging/imaging_utils.py       compute_statistics,
+                                           compute_cube_quality_metrics
+    modules/postprocess/postprocess_utils.py
+                                           compute_postprocess_quality_metrics
+    modules/derived/derived_utils.py       compute_derived_quality_metrics
+
+The values are those of the original, bugs included (QA_PLAN §3 rule
+9; listed in issues #62, #63 and #64, where they are fixed).
+Differences:
+
+- The cubes are read one channel at a time (open_qa_cube, issue #52)
+  instead of in full. Medians and percentiles of a whole cube come
+  from utilsQACubeShow.Sampler: exact below its cap, from a
+  deterministic subsample above it (QA_PLAN §3 rule 11); exact with
+  max_samples=None. When nothing was dropped, every statistic is
+  computed with the original's numpy calls on the same values in the
+  same order, so the numbers are identical; otherwise the mean, sum
+  and standard deviation come from float64 running sums.
+- The sums over a whole cube that combine two files (flux inside and
+  outside the mask, rms in the mask, pb-weighted flux) are float64
+  running sums; the original sums in float32, so they differ in the
+  last digits.
+- The associated files (mask, residual, pb, noise, parent imaging
+  cube) come from the keys (QAHandler._fname_dict), not from a search
+  of the directories (issue #15).
+- JSON is replaced by ECSV (one table per cube, map or set of images);
+  the spectra also get a PNG (new: the original's report drew them in
+  the browser).
+- The comparison of a postprocessed cube with its imaging cube
+  ('comparison' in compute_postprocess_quality_metrics) is not ported:
+  the original computes it only for cubes of the same shape and never
+  saves it (run_qa keeps only 'statistics'). See issue #64.
+
+This module is pure Python and does not require CASA.
+"""
+
+import logging
+import os
+import warnings
+
+import numpy as np
+
+from astropy.io import fits
+from astropy.table import Table, MaskedColumn
+
+from . import utilsQA
+from . import utilsQACubePlots
+from . import utilsQACubeShow
+from . import utilsQAMapPlots
+
+logger = logging.getLogger(__name__)
+
+QA_MODULE_STAGES = ['imaging', 'postprocess']
+
+# compute_statistics: the keys of a non-empty set, in the original's
+# order, and of an empty one
+
+STAT_KEYS = ['n_valid', 'n_total', 'n_nan', 'mean', 'median', 'std', 'min', 'max', 'sum',
+             'p5', 'p25', 'p75', 'p95']
+EMPTY_STAT_KEYS = ['n_valid', 'mean', 'median', 'std', 'min', 'max', 'sum']
+
+# Derived 3D maps: per-channel statistics of the first channels only,
+# as the original (bug kept, issue #64)
+
+DERIVED_MAX_CHANNELS = 100
+
+
+##############################################################
+# Statistics (ported)
+##############################################################
+
+def compute_statistics(data, mask=None):
+    """
+    Port of compute_statistics (identical in the imaging, postprocess
+    and derived modules of the original): n_valid, n_total, n_nan,
+    mean, median, std, min, max, sum, p5, p25, p75, p95 of the finite
+    values (np.nanpercentile, linear). An empty set gives only
+    n_valid (0), mean, median, std, min, max and sum (NaN).
+    """
+
+    if data is None:
+        return ({'error': 'No data'})
+
+    valid_data = data.copy()
+
+    if mask is not None:
+        valid_data = valid_data[mask]
+    else:
+        valid_data = valid_data[np.isfinite(valid_data)]
+
+    if len(valid_data) == 0:
+        return ({
+            'n_valid': 0,
+            'mean': np.nan,
+            'median': np.nan,
+            'std': np.nan,
+            'min': np.nan,
+            'max': np.nan,
+            'sum': np.nan,
+        })
+
+    stats = {
+        'n_valid': len(valid_data),
+        'n_total': data.size,
+        'n_nan': int(np.sum(~np.isfinite(data))),
+        'mean': float(np.nanmean(valid_data)),
+        'median': float(np.nanmedian(valid_data)),
+        'std': float(np.nanstd(valid_data)),
+        'min': float(np.nanmin(valid_data)),
+        'max': float(np.nanmax(valid_data)),
+        'sum': float(np.nansum(valid_data)),
+    }
+
+    percentiles = [5, 25, 75, 95]
+    for p in percentiles:
+        stats['p%d' % p] = float(np.nanpercentile(valid_data, p))
+
+    return (stats)
+
+
+class StreamingStatistics(object):
+    """
+    compute_statistics of a whole cube, fed one channel at a time
+    (add). The finite values go to a utilsQACubeShow.Sampler. If it
+    kept them all (exact), result() calls compute_statistics on them,
+    in the original's order, so the values are identical; otherwise
+    mean, std and sum come from float64 running sums (Chan's update
+    for the variance) and the median and percentiles from the sample.
+    """
+
+    def __init__(self, max_samples=utilsQACubeShow.DEFAULT_MAX_SAMPLES):
+        self.sampler = utilsQACubeShow.Sampler(max_samples=max_samples)
+        self.n_total = 0
+        self.n_nan = 0
+        self._n = 0
+        self._mean = 0.0
+        self._m2 = 0.0
+        self._dtype = None
+
+    def add(self, plane):
+        plane = np.asarray(plane)
+        if self._dtype is None:
+            self._dtype = plane.dtype
+        finite = np.isfinite(plane)
+        self.n_total += plane.size
+        self.n_nan += int(plane.size - np.count_nonzero(finite))
+        v = plane[finite]
+        if v.size == 0:
+            return
+        self.sampler.add(v)
+        v64 = v.astype(np.float64)
+        nb = v64.size
+        mb = float(np.mean(v64))
+        m2b = float(np.sum((v64 - mb) ** 2))
+        n = self._n + nb
+        delta = mb - self._mean
+        self._mean += delta * nb / n
+        self._m2 += m2b + delta * delta * self._n * nb / n
+        self._n = n
+
+    def result(self):
+        if self.sampler.n_seen == 0:
+            return (compute_statistics(np.array([], dtype=np.float32)))
+        values = self.sampler.values()
+        if self.sampler.exact:
+            # The dtype of the original's array, byte order included:
+            # FITS data are big-endian, and numpy sums a non-native
+            # array in buffered blocks, which rounds differently in
+            # float32 than one pass over a native array
+            stats = compute_statistics(values.astype(self._dtype, copy=False))
+        else:
+            stats = {
+                'n_valid': int(self.sampler.n_seen),
+                'n_total': 0,
+                'n_nan': 0,
+                'mean': self._mean,
+                'median': float(np.nanmedian(values)),
+                'std': float(np.sqrt(self._m2 / self._n)),
+                'min': self.sampler.min,
+                'max': self.sampler.max,
+                'sum': self.sampler.sum,
+            }
+            for p in [5, 25, 75, 95]:
+                stats['p%d' % p] = float(np.nanpercentile(values, p))
+        stats['n_total'] = int(self.n_total)
+        stats['n_nan'] = int(self.n_nan)
+        return (stats)
+
+    def info(self):
+        return (self.sampler.info())
+
+
+def _cube_shape(infile):
+    """numpy shape of a FITS cube from its header, or None."""
+    if not infile or not os.path.isfile(infile):
+        return (None)
+    header = fits.getheader(infile)
+    naxis = int(header.get('NAXIS', 0))
+    return (tuple(int(header['NAXIS%d' % k]) for k in range(naxis, 0, -1)))
+
+
+def _file_statistics(infile, max_samples):
+    """StreamingStatistics of a whole cube, read one channel at a time."""
+    st = StreamingStatistics(max_samples=max_samples)
+    with utilsQACubePlots.open_qa_cube(infile=infile) as (header, data):
+        for ichan in range(data.shape[0]):
+            st.add(np.array(data[ichan]))
+    return (st)
+
+
+##############################################################
+# Velocities as in the original (bugs kept, issues #62, #63)
+##############################################################
+
+def _spectral_keys(header):
+    # extract_cube_info: header.get with these defaults
+    return (header.get('CRVAL3', 0.0), header.get('CDELT3', 0.0),
+            header.get('CRPIX3', 0.0), header.get('CUNIT3', '').strip())
+
+
+def get_original_spectra_velocities(header):
+    """
+    The 'velocities' of the original extract_spectra: on a Hz axis
+    the offset from CRVAL3 in km/s relative to CRVAL3 (not to the
+    rest frequency); otherwise (CRVAL3 - value) / 1e3, the
+    sign-flipped offset from the reference channel (bug kept,
+    issue #63).
+    """
+    crval3, cdelt3, crpix3, cunit3 = _spectral_keys(header)
+    nchan = int(header.get('NAXIS3', 0))
+    velocities = []
+    for ichan in range(nchan):
+        freq = crval3 + (ichan + 1 - crpix3) * cdelt3
+        if cunit3 == 'Hz' and crval3 > 0:
+            vel = (crval3 - freq) / crval3 * 299792.458
+        else:
+            vel = (crval3 - freq) / 1e3
+        velocities.append(vel)
+    return (velocities)
+
+
+def get_original_channel_image_velocity(header, ichan):
+    """
+    The velocity in the original generate_channel_images titles:
+    (CRVAL3 - value) / 1e3 on any axis (bug kept, issue #62).
+    """
+    crval3, cdelt3, crpix3, _ = _spectral_keys(header)
+    freq = crval3 + (ichan + 1 - crpix3) * cdelt3
+    return ((crval3 - freq) / 1e3)
+
+
+##############################################################
+# Output helpers
+##############################################################
+
+def check_existing_qa_table(outfile_root=None, overwrite=True):
+    """
+    As utilsQA.check_existing_qa_output, for a check that writes only
+    a table ({outfile_root}.ecsv). Returns the table name; raises
+    utilsQA.QACheckSkipped if it exists and overwrite is False.
+    """
+    _, table_file = utilsQA.get_qa_plot_filenames(outfile_root=outfile_root)
+    if table_file is None:
+        return (None)
+    if os.path.isfile(table_file) and not overwrite:
+        raise utilsQA.QACheckSkipped("output exists: " + table_file
+                                     + " (use overwrite=True to remake it)")
+    return (table_file)
+
+
+def _write_table(table, table_file):
+    outdir = os.path.dirname(table_file)
+    if outdir != '' and not os.path.isdir(outdir):
+        os.makedirs(outdir)
+    table.write(table_file, format='ascii.ecsv', overwrite=True)
+    logger.info("Wrote QA table: " + table_file)
+
+
+def _statistics_table(groups, extra_columns=None):
+    """
+    One row per statistics set: name, then the compute_statistics
+    keys (masked where a set has no such key, e.g. the percentiles of
+    an empty set).
+    """
+    names = [name for name, _ in groups]
+    cols = {'name': names}
+    if extra_columns:
+        cols.update(extra_columns)
+    table = Table(cols)
+    for key in STAT_KEYS:
+        values = [stats.get(key, np.nan) for _, stats in groups]
+        missing = [key not in stats for _, stats in groups]
+        dtype = np.int64 if key in ('n_valid', 'n_total', 'n_nan') else np.float64
+        values = [0 if (m and dtype is np.int64) else v for v, m in zip(values, missing)]
+        table[key] = MaskedColumn(np.array(values, dtype=dtype), mask=missing)
+    return (table)
+
+
+def statistics_from_table(table):
+    """The compute_statistics dicts back from a quality_metrics table."""
+    out = []
+    for row in table:
+        stats = {}
+        for key in STAT_KEYS:
+            if np.ma.is_masked(row[key]):
+                continue
+            v = row[key]
+            stats[key] = int(v) if key in ('n_valid', 'n_total', 'n_nan') else float(v)
+        out.append(stats)
+    return (out)
+
+
+##############################################################
+# channel_images (issue #59)
+##############################################################
+
+def plot_channel_images(
+        infile=None,
+        outfile_root=None,
+        stage=None,
+        max_samples=utilsQACubeShow.DEFAULT_MAX_SAMPLES,
+        overwrite=True,
+):
+    """
+    One image per channel of the cube (WCS axes, viridis, the colour
+    range of the whole cube from its 2nd and 98th percentiles, colour
+    bar, title "Channel i (v km/s)"), for the original's channel
+    viewer. Port of generate_channel_images (imaging and postprocess,
+    identical apart from the reader).
+
+    Bugs kept (fixed in issue #62): the velocity in the titles (see
+    get_original_channel_image_velocity), the colour bar always
+    labelled "Flux (Jy/beam)" (the postprocessed cubes are in K), and
+    with overwrite=False the set is kept if the directory holds at
+    least nchan PNGs, whatever they are.
+
+    Deviations: the cube is read one channel at a time (twice: the
+    percentiles, then the images); the percentiles come from
+    utilsQACubeShow.Sampler (exact below its cap, see the module
+    docstring).
+
+    Output files:
+        {outfile_root}/channel_NNNN.png, one per channel;
+        {outfile_root}.ecsv: one row per PNG (channel, velocity_kms,
+        png_file), with vmin, vmax and the sampling in the metadata.
+
+    Returns:
+        str: The table file.
+    """
+
+    if stage not in QA_MODULE_STAGES:
+        logger.error("stage %s not recognised" % stage)
+        return (None)
+
+    table_file = check_existing_qa_table(outfile_root=outfile_root, overwrite=True)
+    png_dir = outfile_root
+
+    if infile is None or not os.path.isfile(infile):
+        logger.error("Input file not found: " + str(infile))
+        return (None)
+
+    with utilsQACubePlots.open_qa_cube(infile=infile) as (header, data):
+        header = header.copy()
+        nchan = int(header.get('NAXIS3', 0))
+
+        # The original's existence check (bug kept, #62): enough PNGs
+        # in the directory, whatever they are
+        if not overwrite and os.path.isfile(table_file) and os.path.isdir(png_dir):
+            existing = len([f for f in os.listdir(png_dir) if f.endswith('.png')])
+            if existing >= nchan:
+                raise utilsQA.QACheckSkipped(
+                    "output exists: %d images in %s (use overwrite=True to remake them)"
+                    % (existing, png_dir))
+
+        # Colour range of the whole cube
+        sampler = utilsQACubeShow.Sampler(max_samples=max_samples)
+        for ichan in range(nchan):
+            sampler.add(np.array(data[ichan]))
+        valid_data = sampler.values()
+        if len(valid_data) > 0:
+            vmin = np.percentile(valid_data, 2)
+            vmax = np.percentile(valid_data, 98)
+        else:
+            vmin = 0
+            vmax = 1
+        del valid_data
+
+        import matplotlib
+        import matplotlib.pyplot as plt
+        from astropy.wcs import WCS
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            wcs = WCS(header, naxis=2)
+
+        if not os.path.isdir(png_dir):
+            os.makedirs(png_dir)
+
+        rows = []
+        with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
+            for ichan in range(nchan):
+                png_name = 'channel_%04d.png' % ichan
+                output_png = os.path.join(png_dir, png_name)
+                vel = get_original_channel_image_velocity(header, ichan)
+                rows.append((ichan, vel, png_name))
+
+                if os.path.isfile(output_png) and not overwrite:
+                    continue
+
+                fig = plt.figure(figsize=(8, 7))
+                try:
+                    ax = fig.add_subplot(111, projection=wcs)
+                    channel_data = np.array(data[ichan])
+                    im = ax.imshow(channel_data, origin='lower', cmap='viridis',
+                                   vmin=vmin, vmax=vmax)
+                    ax.coords[0].set_major_formatter('hh:mm:ss.s')
+                    ax.coords[1].set_major_formatter('dd:mm:ss')
+                    ax.set_title('Channel %d (%.1f km/s)' % (ichan, vel), fontsize=12)
+                    ax.set_xlabel('RA')
+                    ax.set_ylabel('Dec')
+                    fig.colorbar(im, ax=ax, label='Flux (Jy/beam)')
+                    fig.tight_layout()
+                    fig.savefig(output_png, dpi=utilsQA.QA_DPI, bbox_inches='tight')
+                finally:
+                    plt.close(fig)
+
+    table = Table(rows=rows, names=['channel', 'velocity_kms', 'png_file'],
+                  dtype=[np.int64, np.float64, str])
+    table.meta['stage'] = stage
+    table.meta['infile'] = infile
+    table.meta['vmin'] = float(vmin)
+    table.meta['vmax'] = float(vmax)
+    table.meta['colour_range'] = ('2nd and 98th percentiles (np.percentile) of the finite '
+                                  'values of the whole cube')
+    table.meta['sampling'] = sampler.info()
+    table.meta['velocity_kms'] = ('as the original title: (CRVAL3 - value) / 1e3, the '
+                                  'sign-flipped offset from the reference channel '
+                                  '(bug kept, issue #62)')
+    _write_table(table, table_file)
+    logger.info("Wrote %d channel images in %s" % (nchan, png_dir))
+
+    return (table_file)
+
+
+##############################################################
+# spectra (issue #60)
+##############################################################
+
+def compute_spectra(infile=None, mask_file=None, residual_file=None):
+    """
+    Port of extract_spectra (imaging; the postprocess version is the
+    same without the residual): per channel, the sum of the finite
+    pixel values of the cube ('total'), inside and outside the mask
+    ('masked', 'unmasked', mask > 0, only if the mask has the shape
+    of the cube) and of the residual ('residual', same condition). An
+    empty selection gives 0 (bug kept, #63).
+
+    Returns:
+        dict: 'velocities', 'channels', 'nchan', 'total', and
+        'masked', 'unmasked', 'residual' when made; 'has_mask',
+        'has_residual'; 'header' (the cube header).
+    """
+
+    shape = _cube_shape(infile)
+    has_mask = mask_file is not None and _cube_shape(mask_file) == shape
+    has_residual = residual_file is not None and _cube_shape(residual_file) == shape
+
+    def _sum(plane, sel):
+        if np.any(sel):
+            return (float(np.nansum(plane[sel])))
+        return (0.0)
+
+    total, masked, unmasked, residual = [], [], [], []
+
+    with utilsQACubePlots.open_qa_cube(infile=infile) as (header, data):
+        header = header.copy()
+        nchan = int(header.get('NAXIS3', 0))
+        planes_mask = planes_res = None
+        import contextlib
+        with contextlib.ExitStack() as stack:
+            if has_mask:
+                _, planes_mask = stack.enter_context(
+                    utilsQACubePlots.open_qa_cube(infile=mask_file))
+            if has_residual:
+                _, planes_res = stack.enter_context(
+                    utilsQACubePlots.open_qa_cube(infile=residual_file))
+            for ichan in range(nchan):
+                chan_data = np.array(data[ichan])
+                total.append(_sum(chan_data, np.isfinite(chan_data)))
+                if has_mask:
+                    m = np.array(planes_mask[ichan]) > 0
+                    masked.append(_sum(chan_data, m))
+                    unmasked.append(_sum(chan_data, ~m))
+                if has_residual:
+                    r = np.array(planes_res[ichan])
+                    residual.append(_sum(r, np.isfinite(r)))
+
+    spectra = {
+        'velocities': get_original_spectra_velocities(header),
+        'channels': list(range(nchan)),
+        'nchan': nchan,
+        'total': total,
+        'has_mask': bool(has_mask),
+        'has_residual': bool(has_residual),
+        'header': header,
+    }
+    if has_mask:
+        spectra['masked'] = masked
+        spectra['unmasked'] = unmasked
+    if has_residual:
+        spectra['residual'] = residual
+    return (spectra)
+
+
+def plot_spectra(
+        infile=None,
+        outfile_root=None,
+        stage=None,
+        mask_file=None,
+        residual_file=None,
+        dpi=utilsQA.QA_DPI,
+        overwrite=True,
+):
+    """
+    The spectra of a cube (see compute_spectra; port of
+    extract_spectra), saved as an ECSV table and plotted (new: the
+    original's report drew them in the browser).
+
+    The mask is the clean mask next to the imaging cube and the
+    residual the imaging residual (imaging stage only). Both are used
+    only if they have the shape of the cube, as in the original.
+
+    The postprocess stage never gets the masked spectra, as in the
+    original (bug kept, #63): its extract_spectra finds the parent
+    imaging cube, but looks for its mask with the postprocess
+    find_associated_files, which only returns a pb, so the mask is
+    never found (and a trimmed cube would not have the mask's shape
+    anyway). mask_file is ignored for that stage.
+
+    Bugs kept (fixed in issue #63): the velocity axis (see
+    get_original_spectra_velocities), 0 for an empty selection, the
+    "spectrum" is a sum of pixel values (Jy/beam or K), not a flux.
+
+    Output files:
+        {outfile_root}.png: the spectra against channel;
+        {outfile_root}.ecsv: channel, velocity_kms, total, and masked,
+        unmasked, residual when made; BUNIT, the files and has_mask,
+        has_residual in the metadata.
+
+    Returns:
+        str: The PNG file.
+    """
+
+    if stage not in QA_MODULE_STAGES:
+        logger.error("stage %s not recognised" % stage)
+        return (None)
+
+    png_file, _ = utilsQA.check_existing_qa_output(outfile_root=outfile_root,
+                                                  overwrite=overwrite)
+    if png_file is None:
+        return (None)
+
+    if infile is None or not os.path.isfile(infile):
+        logger.error("Input file not found: " + str(infile))
+        return (None)
+
+    if stage != 'imaging' or not mask_file or not os.path.isfile(mask_file):
+        mask_file = None
+    if stage != 'imaging' or not residual_file or not os.path.isfile(residual_file):
+        residual_file = None
+
+    spectra = compute_spectra(infile=infile, mask_file=mask_file, residual_file=residual_file)
+    header = spectra.pop('header')
+    bunit = header.get('BUNIT', '').strip()
+
+    table = Table({'channel': np.array(spectra['channels'], dtype=np.int64),
+                   'velocity_kms': np.array(spectra['velocities'], dtype=np.float64),
+                   'total': np.array(spectra['total'], dtype=np.float64)})
+    for key in ('masked', 'unmasked', 'residual'):
+        if key in spectra:
+            table[key] = np.array(spectra[key], dtype=np.float64)
+    table.meta['stage'] = stage
+    table.meta['infile'] = infile
+    table.meta['mask_file'] = mask_file or ''
+    table.meta['residual_file'] = residual_file or ''
+    table.meta['has_mask'] = spectra['has_mask']
+    table.meta['has_residual'] = spectra['has_residual']
+    table.meta['bunit'] = bunit
+    table.meta['spectra'] = ('sum of the finite pixel values per channel (not a flux), '
+                             '0 for an empty selection; masked: mask > 0 (bug kept, #63)')
+    table.meta['velocity_kms'] = ('as the original: on a Hz axis relative to CRVAL3, else '
+                                  '(CRVAL3 - value) / 1e3 (bug kept, issue #63)')
+
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    labels = {'total': 'total', 'masked': 'inside mask', 'unmasked': 'outside mask',
+              'residual': 'residual'}
+    with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
+        fig = plt.figure(figsize=(8, 5))
+        try:
+            ax = fig.add_subplot(111)
+            for key in ('total', 'masked', 'unmasked', 'residual'):
+                if key in table.colnames:
+                    ax.step(table['channel'], table[key], where='mid', label=labels[key])
+            ax.set_xlabel('Channel')
+            ax.set_ylabel('Sum of pixel values (%s)' % (bunit or 'no BUNIT'))
+            ax.set_title(os.path.basename(infile), fontsize=9)
+            ax.legend(fontsize=8)
+            fig.tight_layout()
+            saved = utilsQA.save_qa_plot(fig=fig, outfile_root=outfile_root, table=table,
+                                         dpi=dpi)
+        finally:
+            plt.close(fig)
+
+    if not saved:
+        return (None)
+    return (png_file)
+
+
+##############################################################
+# quality_metrics (issue #61)
+##############################################################
+
+def compute_cube_quality_metrics(infile=None, residual_file=None, mask_file=None,
+                                 pb_file=None, noise_file=None,
+                                 max_samples=utilsQACubeShow.DEFAULT_MAX_SAMPLES):
+    """
+    Port of compute_cube_quality_metrics (imaging): compute_statistics
+    of the residual, mask, pb, noise and the cube; with a mask of the
+    cube's shape the sums of the cube inside and outside the mask
+    (mask > 0), masked_fraction (masked pixels over all pixels, NaN
+    padding included: bug kept, #64) and rms_in_mask (if any pixel
+    is masked); with a pb of the cube's shape max_pb_correction
+    (1 / smallest positive pb). rms_residual and peak_snr are never
+    computed, as in the original (bug kept, #64).
+
+    Returns:
+        tuple: (groups, metrics, info): groups is a list of (name,
+        compute_statistics dict) in the original's key order, metrics
+        an ordered dict of the scalar metrics, info the sampling of
+        each set.
+    """
+
+    shape = _cube_shape(infile)
+    groups, metrics, info = [], {}, {}
+
+    if residual_file and os.path.isfile(residual_file):
+        st = _file_statistics(residual_file, max_samples)
+        groups.append(('residual', st.result()))
+        info['residual'] = st.info()
+
+    mask_same = False
+    if mask_file and os.path.isfile(mask_file):
+        st = _file_statistics(mask_file, max_samples)
+        groups.append(('mask', st.result()))
+        info['mask'] = st.info()
+        mask_same = _cube_shape(mask_file) == shape
+
+    # The data pass: the cube's own statistics, and the sums with the
+    # mask (same shape only)
+    cube = StreamingStatistics(max_samples=max_samples)
+    inside = outside = sq_in = 0.0
+    n_in = n_masked = n_pix = 0
+    any_masked = False
+    import contextlib
+    with utilsQACubePlots.open_qa_cube(infile=infile) as (header, data), \
+            contextlib.ExitStack() as stack:
+        planes_mask = None
+        if mask_same:
+            _, planes_mask = stack.enter_context(utilsQACubePlots.open_qa_cube(infile=mask_file))
+        for ichan in range(data.shape[0]):
+            plane = np.array(data[ichan])
+            cube.add(plane)
+            if planes_mask is not None:
+                m = np.array(planes_mask[ichan]) > 0
+                v64 = plane.astype(np.float64)
+                inside += float(np.nansum(v64[m]))
+                outside += float(np.nansum(v64[~m]))
+                vin = v64[m]
+                vin = vin[np.isfinite(vin)]
+                sq_in += float(np.sum(vin * vin))
+                n_in += vin.size
+                n_masked += int(np.count_nonzero(m))
+                n_pix += m.size
+                any_masked = any_masked or bool(np.any(m))
+
+    if mask_same:
+        metrics['flux_inside_mask'] = inside
+        metrics['flux_outside_mask'] = outside
+        metrics['masked_fraction'] = float(n_masked / n_pix)
+
+    if pb_file and os.path.isfile(pb_file):
+        st, pbmin = _pb_statistics(pb_file, max_samples)
+        groups.append(('pb', st.result()))
+        info['pb'] = st.info()
+        if _cube_shape(pb_file) == shape:
+            metrics['max_pb_correction'] = float(1.0 / pbmin) if pbmin is not None else np.nan
+
+    if noise_file and os.path.isfile(noise_file):
+        st = _file_statistics(noise_file, max_samples)
+        groups.append(('noise', st.result()))
+        info['noise'] = st.info()
+
+    groups.append(('imaging', cube.result()))
+    info['imaging'] = cube.info()
+
+    if mask_same and any_masked:
+        # np.sqrt(np.nanmean(data[mask] ** 2)): NaN if no finite value
+        metrics['rms_in_mask'] = float(np.sqrt(sq_in / n_in)) if n_in > 0 else np.nan
+
+    return (groups, metrics, info)
+
+
+def _pb_statistics(pb_file, max_samples):
+    """Statistics of a pb cube and its smallest positive value."""
+    st = StreamingStatistics(max_samples=max_samples)
+    pbmin = None
+    with utilsQACubePlots.open_qa_cube(infile=pb_file) as (header, data):
+        for ichan in range(data.shape[0]):
+            plane = np.array(data[ichan])
+            st.add(plane)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                pos = plane[plane > 0]
+            if pos.size:
+                # A numpy scalar of the pb's dtype, as np.nanmin in the
+                # original, so 1.0 / pbmin has the original's precision
+                m = np.nanmin(pos)
+                pbmin = m if pbmin is None or m < pbmin else pbmin
+    return (st, pbmin)
+
+
+def compute_postprocess_quality_metrics(infile=None, pb_file=None, imaging_file=None,
+                                        max_samples=utilsQACubeShow.DEFAULT_MAX_SAMPLES):
+    """
+    Port of compute_postprocess_quality_metrics: compute_statistics of
+    the cube ('postprocess') and of the pb; with a pb of the cube's
+    shape max_pb_correction and flux_pb_corrected (the sum of cube x
+    pb, which undoes the pb correction of the cube: bug kept, #64);
+    with an imaging cube of the same shape its statistics
+    ('imaging'). The comparison with the imaging cube is not ported
+    (see the module docstring).
+
+    Returns:
+        tuple: (groups, metrics, info), as compute_cube_quality_metrics.
+    """
+
+    shape = _cube_shape(infile)
+    groups, metrics, info = [], {}, {}
+
+    pb_same = bool(pb_file and os.path.isfile(pb_file) and _cube_shape(pb_file) == shape)
+
+    cube = StreamingStatistics(max_samples=max_samples)
+    flux_pb = 0.0
+    import contextlib
+    with utilsQACubePlots.open_qa_cube(infile=infile) as (header, data), \
+            contextlib.ExitStack() as stack:
+        planes_pb = None
+        if pb_same:
+            _, planes_pb = stack.enter_context(utilsQACubePlots.open_qa_cube(infile=pb_file))
+        for ichan in range(data.shape[0]):
+            plane = np.array(data[ichan])
+            cube.add(plane)
+            if planes_pb is not None:
+                prod = plane.astype(np.float64) * np.array(planes_pb[ichan], dtype=np.float64)
+                flux_pb += float(np.nansum(prod))
+
+    groups.append(('postprocess', cube.result()))
+    info['postprocess'] = cube.info()
+
+    if pb_file and os.path.isfile(pb_file):
+        st, pbmin = _pb_statistics(pb_file, max_samples)
+        groups.append(('pb', st.result()))
+        info['pb'] = st.info()
+        if pb_same:
+            metrics['max_pb_correction'] = float(1.0 / pbmin) if pbmin is not None else np.nan
+            metrics['flux_pb_corrected'] = flux_pb
+
+    if imaging_file and os.path.isfile(imaging_file) and _cube_shape(imaging_file) == shape:
+        st = _file_statistics(imaging_file, max_samples)
+        groups.append(('imaging', st.result()))
+        info['imaging'] = st.info()
+
+    return (groups, metrics, info)
+
+
+def _nanmean_axis0_accumulate(tot, cnt, plane):
+    """One plane of np.nanmean(data, axis=0) (see compute_derived_quality_metrics)."""
+    if np.issubdtype(plane.dtype, np.floating):
+        finite = ~np.isnan(plane)
+        tot += np.where(finite, plane, plane.dtype.type(0))
+        cnt += finite
+    else:
+        tot += plane.astype(np.float64)
+        cnt += 1
+
+
+def compute_derived_quality_metrics(infile=None):
+    """
+    Port of compute_derived_quality_metrics: compute_statistics of a
+    2D map ('2d'); of a 3D map, of its mean over the channels
+    (np.nanmean(data, axis=0), '2d') and of each of the first 100
+    channels (bug kept, #64); for a mask (product type from
+    utilsQAMapPlots.determine_product_type, with the fixes of #23)
+    mask_coverage (pixels > 0 over all pixels, padding included: bug
+    kept, #64) and n_masked_pixels.
+
+    The 3D maps are read one channel at a time; the mean map is
+    accumulated plane by plane, as numpy does along axis 0, so it is
+    identical.
+
+    Returns:
+        tuple: (groups, metrics, info): groups of ('2d' or
+        'channel', dict, channel index or -1).
+    """
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        header = fits.getheader(infile)
+    ndim = int(header.get('NAXIS', 0))
+    groups, metrics = [], {}
+    n_pos = n_all = 0
+
+    if ndim == 2:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            data = fits.getdata(infile)
+        groups.append(('2d', compute_statistics(data), -1))
+        n_pos = int(np.sum((data > 0).astype(float)))
+        n_all = data.size
+    else:
+        chan_groups = []
+        with utilsQACubePlots.open_qa_cube(infile=infile) as (header, data):
+            tot = cnt = None
+            for ichan in range(data.shape[0]):
+                plane = np.array(data[ichan])
+                if tot is None:
+                    floating = np.issubdtype(plane.dtype, np.floating)
+                    # Native byte order, as numpy's sum along an axis
+                    tot = np.zeros(plane.shape, dtype=plane.dtype.newbyteorder('=')
+                                   if floating else np.float64)
+                    cnt = np.zeros(plane.shape, dtype=np.intp)
+                _nanmean_axis0_accumulate(tot, cnt, plane)
+                if ichan < DERIVED_MAX_CHANNELS:
+                    chan_groups.append(('channel', compute_statistics(plane), ichan))
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    n_pos += int(np.count_nonzero(plane > 0))
+                n_all += plane.size
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            # As numpy's nanmean: tot / cnt into tot's dtype (0 / 0 = NaN)
+            data_2d = np.true_divide(tot, cnt, out=tot, casting='unsafe')
+        groups.append(('2d', compute_statistics(data_2d), -1))
+        groups.extend(chan_groups)
+
+    product_type = utilsQAMapPlots.determine_product_type(infile=infile)
+    if 'mask' in product_type:
+        metrics['mask_coverage'] = float(n_pos / n_all)
+        metrics['n_masked_pixels'] = int(n_pos)
+
+    return (groups, metrics, {'product_type': product_type})
+
+
+def save_quality_metrics(table_file, groups, metrics, info, meta):
+    """Write the quality_metrics table: one row per statistics set."""
+    extra = None
+    if groups and len(groups[0]) == 3:
+        extra = {'channel': np.array([g[2] for g in groups], dtype=np.int64)}
+    table = _statistics_table([(g[0], g[1]) for g in groups], extra_columns=extra)
+    table.meta.update(meta)
+    table.meta['metrics'] = dict(metrics)
+    table.meta['sampling'] = info
+    table.meta['statistics'] = ('compute_statistics of the original: finite values; '
+                                'percentiles np.nanpercentile (linear)')
+    _write_table(table, table_file)
+    return (table)
+
+
+def write_quality_metrics(
+        infile=None,
+        outfile_root=None,
+        stage=None,
+        res_tag=None,
+        fov_file=None,
+        residual_file=None,
+        mask_file=None,
+        pb_file=None,
+        noise_file=None,
+        imaging_file=None,
+        max_samples=utilsQACubeShow.DEFAULT_MAX_SAMPLES,
+        overwrite=True,
+):
+    """
+    The quality metrics of a cube (imaging, postprocess) or derived
+    map (see compute_cube_quality_metrics,
+    compute_postprocess_quality_metrics,
+    compute_derived_quality_metrics), as one ECSV table: one row per
+    statistics set (name; for derived maps also channel, -1 for the
+    '2d' set), the compute_statistics values as columns (masked where
+    the original has no such key), the scalar metrics, files and
+    sampling in the metadata. No PNG.
+
+    fov_file (derived masks) is accepted and not used: the original
+    divides by all pixels (bug kept, #64).
+
+    Returns:
+        str: The table file.
+    """
+
+    table_file = check_existing_qa_table(outfile_root=outfile_root, overwrite=overwrite)
+    if table_file is None:
+        return (None)
+
+    if infile is None or not os.path.isfile(infile):
+        logger.error("Input file not found: " + str(infile))
+        return (None)
+
+    def _f(name):
+        return (name if name and os.path.isfile(name) else '')
+
+    meta = {'stage': stage, 'infile': infile}
+    if stage == 'imaging':
+        groups, metrics, info = compute_cube_quality_metrics(
+            infile=infile, residual_file=_f(residual_file), mask_file=_f(mask_file),
+            pb_file=_f(pb_file), noise_file=_f(noise_file), max_samples=max_samples)
+        meta.update({'residual_file': _f(residual_file), 'mask_file': _f(mask_file),
+                     'pb_file': _f(pb_file), 'noise_file': _f(noise_file)})
+    elif stage == 'postprocess':
+        groups, metrics, info = compute_postprocess_quality_metrics(
+            infile=infile, pb_file=_f(pb_file), imaging_file=_f(imaging_file),
+            max_samples=max_samples)
+        meta.update({'pb_file': _f(pb_file), 'imaging_file': _f(imaging_file)})
+    elif stage == 'derived':
+        groups, metrics, info = compute_derived_quality_metrics(infile=infile)
+        meta['res_tag'] = res_tag
+    else:
+        logger.error("stage %s not recognised" % stage)
+        return (None)
+
+    save_quality_metrics(table_file, groups, metrics, info, meta)
+    return (table_file)

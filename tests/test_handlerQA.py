@@ -214,6 +214,7 @@ def test_loop_qa_found_input(key_handler):
         ("Plot_diagnostic_info_total_flux_per_channel", "done"), ("Plot_diagnostic_info_total_residual_per_channel", "done"),
         ("Plot_diagnostic_info_rms_noise_per_channel", "done"), ("Plot_diagnostic_info_masked_areal_fraction", "done"),
         ("Plot_diagnostic_info_max_pbcorr", "skipped"),
+        ("channel_images", "done"), ("spectra", "done"), ("quality_metrics", "done"),
         ("summary", "done")]
     assert results[0]["reason"] == (
         "missing residual (testgal_C1_co21_residual.fits), mask (testgal_C1_co21_mask.fits), "
@@ -268,8 +269,9 @@ def test_loop_qa_existing_output_skipped(key_handler):
         ("Plot_diagnostic_info_total_flux_per_channel", "skipped"), ("Plot_diagnostic_info_total_residual_per_channel", "skipped"),
         ("Plot_diagnostic_info_rms_noise_per_channel", "skipped"), ("Plot_diagnostic_info_masked_areal_fraction", "skipped"),
         ("Plot_diagnostic_info_max_pbcorr", "skipped"),
+        ("channel_images", "skipped"), ("spectra", "skipped"), ("quality_metrics", "skipped"),
         ("summary", "skipped")]
-    for i in [1, 3, 4, 5, 9, 10, 11, 12, 18, 19, 20, 21, 22, 23, 24, 25]:
+    for i in [1, 3, 4, 5, 9, 10, 11, 12, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30]:
         assert results[i]["reason"].startswith("output exists")
 
     # The default remakes them
@@ -277,7 +279,8 @@ def test_loop_qa_existing_output_skipped(key_handler):
     assert [r["status"] for r in results] == [
         "failed", "done", "skipped", "done", "done", "done", "skipped", "skipped", "skipped",
         "done", "done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped",
-        "done", "done", "done", "done", "done", "done", "done", "done", "skipped", "done"]
+        "done", "done", "done", "done", "done", "done", "done", "done", "skipped",
+        "done", "done", "done", "done"]
 
 
 def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
@@ -306,6 +309,7 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
         ("Plot_diagnostic_info_total_flux_per_channel", "failed"), ("Plot_diagnostic_info_total_residual_per_channel", "failed"),
         ("Plot_diagnostic_info_rms_noise_per_channel", "failed"), ("Plot_diagnostic_info_masked_areal_fraction", "failed"),
         ("Plot_diagnostic_info_max_pbcorr", "skipped"),
+        ("channel_images", "done"), ("spectra", "failed"), ("quality_metrics", "done"),
         ("summary", "failed")]
 
 
@@ -331,6 +335,7 @@ def test_loop_qa_unreadable_input(key_handler):
         ("cube_show_channel_maps", "failed"), ("postprocess_cubes", "failed"),
         ("Plot_diagnostic_info_total_flux_per_channel", "failed"), ("Plot_diagnostic_info_rms_noise_per_channel", "failed"),
         ("Plot_diagnostic_info_masked_areal_fraction", "failed"), ("Plot_diagnostic_info_max_pbcorr", "failed"),
+        ("channel_images", "failed"), ("spectra", "failed"), ("quality_metrics", "failed"),
         ("summary", "done")]
 
 
@@ -504,24 +509,30 @@ def test_loop_qa_derived_maps(key_handler, monkeypatch):
         (None, "broad_mom0", "image", "done"),
         (None, "broad_mom0", "histogram", "done"),
         (None, "broad_mom0", "derived_summary", "done"),
+        (None, "broad_mom0", "quality_metrics", "done"),
         (None, "strict_mom1", "image", "done"),
         (None, "strict_mom1", "histogram", "done"),
         (None, "strict_mom1", "derived_summary", "done"),
+        (None, "strict_mom1", "quality_metrics", "done"),
         (None, "noise", "image", "done"),
         (None, "noise", "histogram", "done"),
         (None, "noise", "derived_summary", "done"),
+        (None, "noise", "quality_metrics", "done"),
         (None, "strictmask", "image", "done"),
         (None, "strictmask", "histogram", "done"),
         (None, "strictmask", "derived_summary", "done"),
+        (None, "strictmask", "quality_metrics", "done"),
         (None, "broadmask", "image", "done"),
         (None, "broadmask", "histogram", "done"),
         (None, "broadmask", "derived_summary", "done"),
+        (None, "broadmask", "quality_metrics", "done"),
         (None, "flatstrictmask", "all", "skipped"),
         (None, "flatbroadmask", "all", "skipped"),
         ("1as", None, "beam_info", "done"),
         ("1as", "broad_mom0", "image", "done"),
         ("1as", "broad_mom0", "histogram", "done"),
         ("1as", "broad_mom0", "derived_summary", "done"),
+        ("1as", "broad_mom0", "quality_metrics", "done"),
         ("1as", "strict_mom1", "all", "skipped"),
         ("1as", "noise", "all", "skipped"),
         ("1as", "strictmask", "all", "skipped"),
@@ -683,7 +694,7 @@ def test_associated_files_dry_run(key_handler):
     write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
 
     results = _qa_handler(key_handler, dry_run=True).loop_qa(do_imaging=True)
-    assert [r["status"] for r in results] == ["skipped"] * 28
+    assert [r["status"] for r in results] == ["skipped"] * 31
     assert results[0]["check"] == "associated_files"
 
 
@@ -761,16 +772,20 @@ def test_loop_qa_derived_extra_ext(key_handler, monkeypatch):
         ("broad_mom0", "image", "done"),
         ("broad_mom0", "histogram", "done"),
         ("broad_mom0", "derived_summary", "done"),
+        ("broad_mom0", "quality_metrics", "done"),
         ("strict_mom1", "all", "skipped"),
         ("noise", "image", "done"),
         ("noise", "histogram", "done"),
         ("noise", "derived_summary", "done"),
+        ("noise", "quality_metrics", "done"),
         ("strictmask", "image", "done"),
         ("strictmask", "histogram", "done"),
         ("strictmask", "derived_summary", "done"),
+        ("strictmask", "quality_metrics", "done"),
         ("broadmask", "image", "done"),
         ("broadmask", "histogram", "done"),
         ("broadmask", "derived_summary", "done"),
+        ("broadmask", "quality_metrics", "done"),
         ("flatstrictmask", "all", "skipped"),
         ("flatbroadmask", "all", "skipped"),
     ]
@@ -862,9 +877,10 @@ def test_cube_show_inputs_from_keys(key_handler):
     assert os.path.basename(cs.mask_file) == stem + "_broadmask.fits"
 
 
-def test_cube_show_input_error_fails_only_cube_show_checks(key_handler, monkeypatch):
-    """An error while choosing the cube_show inputs is recorded on each
-    cube_show check; the other checks of the stage still run (review of #67)."""
+def test_input_error_fails_only_the_checks_that_need_the_inputs(key_handler, monkeypatch):
+    """An error while choosing the cube_show inputs, or those of spectra
+    and quality_metrics (#60, #61), is recorded on each of these checks;
+    the other checks of the stage still run (review of #67)."""
 
     pytest.importorskip("matplotlib")
 
@@ -881,8 +897,43 @@ def test_cube_show_input_error_fails_only_cube_show_checks(key_handler, monkeypa
     results = _qa_handler(key_handler).loop_qa(do_imaging=True)
 
     status = {r["check"]: r for r in results}
-    for check in [c for c, _ in QA_CHECKS["imaging"] if c in CUBE_SHOW_CHECKS]:
+    for check in [c for c, _ in QA_CHECKS["imaging"] if c in CUBE_SHOW_CHECKS] + ["spectra", "quality_metrics"]:
         assert status[check]["status"] == "failed"
         assert "derived directory unreadable" in status[check]["reason"]
     assert status["cube_statistics"]["status"] == "done"
+    assert status["channel_images"]["status"] == "done"
     assert status["summary"]["status"] == "done"
+
+
+def test_cube_report_inputs_from_keys(key_handler):
+    """spectra and quality_metrics get the files of the original's
+    search from the keys (issues #60, #61): imaging, the residual, clean
+    mask and pb next to the cube and the derived noise cube; postprocess,
+    the pb and the imaging cube of the same config, and no mask for the
+    spectra (the original never finds it). Missing files are ''."""
+
+    qa = _qa_handler(key_handler)
+    fname_dict = qa._fname_dict(target=_TARGET, config=_CONFIG, product=_PRODUCT)
+    imaging_dir = os.path.abspath(key_handler.get_imaging_dir_for_target(target=_TARGET))
+    derived_dir = os.path.abspath(key_handler.get_derived_dir_for_target(target=_TARGET))
+    os.makedirs(imaging_dir, exist_ok=True)
+    os.makedirs(derived_dir, exist_ok=True)
+    assoc = {tag: os.path.join(imaging_dir, fname_dict["imaging_" + tag])
+             for tag in ["residual", "mask", "pb"]}
+    for f in [assoc["residual"], assoc["mask"],
+              os.path.join(derived_dir, fname_dict["derived_noise"]),
+              os.path.join(imaging_dir, fname_dict["imaging_cube"])]:
+        write_test_cube(f)
+
+    kw = qa._cube_report_check_kwargs(stage="imaging", target=_TARGET, fname_dict=fname_dict,
+                                      associated_files=assoc)
+    assert kw["spectra"] == {"mask_file": assoc["mask"], "residual_file": assoc["residual"]}
+    assert kw["quality_metrics"] == {
+        "residual_file": assoc["residual"], "mask_file": assoc["mask"], "pb_file": "",
+        "noise_file": os.path.join(derived_dir, fname_dict["derived_noise"])}
+
+    kw = qa._cube_report_check_kwargs(stage="postprocess", target=_TARGET, fname_dict=fname_dict,
+                                      associated_files={"pb": "/nonexistent_pb.fits"})
+    assert "spectra" not in kw
+    assert kw["quality_metrics"] == {
+        "pb_file": "", "imaging_file": os.path.join(imaging_dir, fname_dict["imaging_cube"])}

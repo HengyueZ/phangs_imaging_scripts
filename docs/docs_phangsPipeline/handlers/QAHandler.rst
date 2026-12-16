@@ -61,6 +61,19 @@ larger than in the data by 1/pb, as in the original package. The noise
 plots need the derived products: if the QA is run before the derived stage,
 they are skipped and ``rms0`` is NaN.
 
+Each imaging and postprocessed cube also gets the products of the original
+package's interactive report: one image per channel (``channel_images/``,
+with one table listing them), the spectra of the cube (sum of the pixel
+values per channel, in total, inside and outside the clean mask and of the
+residual, imaging only; ``spectra.png`` and ``spectra.ecsv``), and its
+quality metrics (``quality_metrics.ecsv``, no plot: statistics of the cube
+and of its residual, mask, primary beam and noise cube, the sums inside and
+outside the mask and the largest primary-beam correction). Each derived map
+gets its ``quality_metrics.ecsv`` too. These follow the original, including
+its known errors (e.g. the velocities in the channel image titles), which
+are listed in the module ``utilsQACubeReport`` and will be fixed
+separately.
+
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
 ``overwrite=False``, plots that already exist are kept and recorded as
