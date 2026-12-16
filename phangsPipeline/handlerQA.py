@@ -307,9 +307,12 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         handlerDerived.loop_derive_products. The names follow what
         handlerDerived writes with it: the suffix is added to the
         derived cube ({res_tag}{extra_ext}) and so to the moment maps
-        (momentroot), but not to the noise cube and the masks, whose
-        tasks pass it as extra_ext_in, which only renames the
-        postprocessed input. It is also added to qa_stem. The imaging
+        (momentroot), but not to the noise cube and the strict and flat
+        masks, whose tasks pass it as extra_ext_in, which only renames
+        the postprocessed input. The broad mask is the exception: it is
+        read with the suffix ({extra_ext}_broadmask), the name
+        task_generate_moments reads (extra_ext_out), e.g. a prior mask
+        put in place by the user. It is also added to qa_stem. The imaging
         and postprocess names don't use it: handlerPostprocess's loop
         never passes one.
         """
@@ -425,6 +428,17 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             fname_dict['derived_' + tag] = utilsFilenames.get_cube_filename(
                 target=target, config=config, product=product,
                 ext=tag,
+                casa=False)
+
+        # ... except the broad mask of a suffixed context: the moments
+        # read {extra_ext}_broadmask (task_generate_moments uses
+        # extra_ext_out for it), e.g. a prior mask put in place by the
+        # user, so that is the mask that shaped the suffixed moments
+
+        if extra_ext:
+            fname_dict['derived_broadmask'] = utilsFilenames.get_cube_filename(
+                target=target, config=config, product=product,
+                ext=extra_ext + '_broadmask',
                 casa=False)
 
         # Root of the moment map names, as handlerDerived's
@@ -1010,7 +1024,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         pattern); they are new here (issue #41).
 
         With extra_ext (issue #16) the moment maps carry the suffix and
-        the noise cube and masks don't, as written by handlerDerived
+        the noise cube and the strict and flat masks don't, as written
+        by handlerDerived; the broad mask does, as the moments read it
         (see _fname_dict).
         """
 
@@ -1081,8 +1096,9 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         fov_file = indir + fname_dict['derived_cube_noext']
 
         if extra_ext:
-            logger.info("With extra_ext, handlerDerived writes the noise cube and masks "
-                        "without the suffix; checking those files.")
+            logger.info("With extra_ext, the noise cube and the strict and flat masks are "
+                        "read without the suffix; the broad mask with it, as the moments "
+                        "read it.")
 
         for this_map, input_file in map_list:
 

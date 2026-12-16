@@ -656,7 +656,9 @@ def test_associated_files_dry_run(key_handler):
 def test_fname_dict_extra_ext_matches_handler_derived(key_handler, res_tag, extra_ext):
     """With extra_ext, the derived names are the ones handlerDerived writes:
     the cube and moment root with the suffix (its tasks pass extra_ext_out),
-    the noise cube and masks without it (extra_ext_in)."""
+    the noise cube and the strict and flat masks without it (extra_ext_in).
+    The broad mask is the one task_generate_moments reads (extra_ext_out),
+    because that is the mask the suffixed moments are made with."""
 
     from phangsPipeline.handlerDerived import DerivedHandler
 
@@ -673,8 +675,10 @@ def test_fname_dict_extra_ext_matches_handler_derived(key_handler, res_tag, extr
     assert fname_dict["derived_cube"] == written_out["cube"]
     assert fname_dict["derived_momentroot"] == written_out["momentroot"]
     assert fname_dict["derived_cube_noext"] == written_in["cube"]
-    for tag in ["noise", "strictmask", "broadmask", "flatstrictmask", "flatbroadmask"]:
+    for tag in ["noise", "strictmask", "flatstrictmask", "flatbroadmask"]:
         assert fname_dict["derived_" + tag] == written_in[tag]
+    # As task_generate_moments: the broad mask from the extra_ext_out names
+    assert fname_dict["derived_broadmask"] == written_out["broadmask"]
     # The imaging and postprocess names don't change
     assert fname_dict["postprocess_cube"] == "testgal_C1_co21_pbcorr_trimmed_k.fits"
 
@@ -703,6 +707,11 @@ def test_loop_qa_derived_extra_ext(key_handler, monkeypatch):
     mask = np.zeros((3, 4, 5), dtype=np.uint8)
     mask[:, 1, 1] = 1
     fits.PrimaryHDU(mask).writeto(os.path.join(derived_dir, "testgal_C1_co21_strictmask.fits"))
+    # The prior mask, under the name the suffixed moments read; the
+    # unsuffixed broad mask is not checked in this context
+    fits.PrimaryHDU(mask).writeto(
+        os.path.join(derived_dir, "testgal_C1_co21_prior_broadmask.fits"))
+    fits.PrimaryHDU(mask).writeto(os.path.join(derived_dir, "testgal_C1_co21_broadmask.fits"))
 
     results = _qa_handler(key_handler).loop_qa(do_derived=True, extra_ext="_prior")
 
@@ -719,7 +728,9 @@ def test_loop_qa_derived_extra_ext(key_handler, monkeypatch):
         ("strictmask", "image", "done"),
         ("strictmask", "histogram", "done"),
         ("strictmask", "derived_summary", "done"),
-        ("broadmask", "all", "skipped"),
+        ("broadmask", "image", "done"),
+        ("broadmask", "histogram", "done"),
+        ("broadmask", "derived_summary", "done"),
         ("flatstrictmask", "all", "skipped"),
         ("flatbroadmask", "all", "skipped"),
     ]
@@ -727,7 +738,10 @@ def test_loop_qa_derived_extra_ext(key_handler, monkeypatch):
     qa_dir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET), "derived")
     assert sorted(os.listdir(qa_dir)) == [
         "testgal_C1_co21_prior", "testgal_C1_co21_prior_broad_mom0",
-        "testgal_C1_co21_prior_noise", "testgal_C1_co21_prior_strictmask"]
+        "testgal_C1_co21_prior_broadmask", "testgal_C1_co21_prior_noise",
+        "testgal_C1_co21_prior_strictmask"]
+    table = Table.read(os.path.join(qa_dir, "testgal_C1_co21_prior_broadmask", "image.ecsv"))
+    assert table.meta["infile"].endswith("testgal_C1_co21_prior_broadmask.fits")
     table = Table.read(os.path.join(qa_dir, "testgal_C1_co21_prior", "beam_info.ecsv"))
     assert table.meta["infile"].endswith("testgal_C1_co21_prior.fits")
     # The mask's field of view comes from the cube it was made from
