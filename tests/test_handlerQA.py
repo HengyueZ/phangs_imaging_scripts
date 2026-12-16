@@ -210,6 +210,10 @@ def test_loop_qa_found_input(key_handler):
         ("c1_stats_per_channel_zoom_mask", "done"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
         ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
         ("c1mom0", "done"), ("c1mom0_sat", "done"), ("cube_show_channel_maps", "done"),
+        ("imaging_cube_and_mask", "done"),
+        ("Plot_diagnostic_info_total_flux_per_channel", "done"), ("Plot_diagnostic_info_total_residual_per_channel", "done"),
+        ("Plot_diagnostic_info_rms_noise_per_channel", "done"), ("Plot_diagnostic_info_masked_areal_fraction", "done"),
+        ("Plot_diagnostic_info_max_pbcorr", "skipped"),
         ("summary", "done")]
     assert results[0]["reason"] == (
         "missing residual (testgal_C1_co21_residual.fits), mask (testgal_C1_co21_mask.fits), "
@@ -260,8 +264,12 @@ def test_loop_qa_existing_output_skipped(key_handler):
         ("c1_stats_per_channel_zoom_mask", "skipped"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
         ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
         ("c1mom0", "skipped"), ("c1mom0_sat", "skipped"), ("cube_show_channel_maps", "skipped"),
+        ("imaging_cube_and_mask", "skipped"),
+        ("Plot_diagnostic_info_total_flux_per_channel", "skipped"), ("Plot_diagnostic_info_total_residual_per_channel", "skipped"),
+        ("Plot_diagnostic_info_rms_noise_per_channel", "skipped"), ("Plot_diagnostic_info_masked_areal_fraction", "skipped"),
+        ("Plot_diagnostic_info_max_pbcorr", "skipped"),
         ("summary", "skipped")]
-    for i in [1, 3, 4, 5, 9, 10, 11, 12, 18, 19, 20, 21]:
+    for i in [1, 3, 4, 5, 9, 10, 11, 12, 18, 19, 20, 21, 22, 23, 24, 25]:
         assert results[i]["reason"].startswith("output exists")
 
     # The default remakes them
@@ -269,7 +277,7 @@ def test_loop_qa_existing_output_skipped(key_handler):
     assert [r["status"] for r in results] == [
         "failed", "done", "skipped", "done", "done", "done", "skipped", "skipped", "skipped",
         "done", "done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped",
-        "done", "done", "done", "done"]
+        "done", "done", "done", "done", "done", "done", "done", "done", "skipped", "done"]
 
 
 def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
@@ -294,6 +302,10 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
         ("c1_stats_per_channel_zoom_mask", "failed"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
         ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
         ("c1mom0", "failed"), ("c1mom0_sat", "failed"), ("cube_show_channel_maps", "done"),
+        ("imaging_cube_and_mask", "done"),
+        ("Plot_diagnostic_info_total_flux_per_channel", "failed"), ("Plot_diagnostic_info_total_residual_per_channel", "failed"),
+        ("Plot_diagnostic_info_rms_noise_per_channel", "failed"), ("Plot_diagnostic_info_masked_areal_fraction", "failed"),
+        ("Plot_diagnostic_info_max_pbcorr", "skipped"),
         ("summary", "failed")]
 
 
@@ -316,7 +328,9 @@ def test_loop_qa_unreadable_input(key_handler):
         ("c1_stats_per_channel", "failed"), ("c1_stats_per_channel_zoom", "failed"), ("c1_stats_per_channel_mask", "failed"),
         ("c1_stats_per_channel_zoom_mask", "failed"), ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"),
         ("rms_per_channel", "skipped"), ("c1mom0", "failed"), ("c1mom0_sat", "failed"),
-        ("cube_show_channel_maps", "failed"),
+        ("cube_show_channel_maps", "failed"), ("postprocess_cubes", "failed"),
+        ("Plot_diagnostic_info_total_flux_per_channel", "failed"), ("Plot_diagnostic_info_rms_noise_per_channel", "failed"),
+        ("Plot_diagnostic_info_masked_areal_fraction", "failed"), ("Plot_diagnostic_info_max_pbcorr", "failed"),
         ("summary", "done")]
 
 
@@ -669,7 +683,7 @@ def test_associated_files_dry_run(key_handler):
     write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
 
     results = _qa_handler(key_handler, dry_run=True).loop_qa(do_imaging=True)
-    assert [r["status"] for r in results] == ["skipped"] * 22
+    assert [r["status"] for r in results] == ["skipped"] * 28
     assert results[0]["check"] == "associated_files"
 
 
@@ -854,7 +868,7 @@ def test_cube_show_input_error_fails_only_cube_show_checks(key_handler, monkeypa
 
     pytest.importorskip("matplotlib")
 
-    from phangsPipeline.handlerQA import CUBE_SHOW_CHECKS
+    from phangsPipeline.handlerQA import CUBE_SHOW_CHECKS, QA_CHECKS
 
     imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
     os.makedirs(imaging_dir, exist_ok=True)
@@ -867,7 +881,7 @@ def test_cube_show_input_error_fails_only_cube_show_checks(key_handler, monkeypa
     results = _qa_handler(key_handler).loop_qa(do_imaging=True)
 
     status = {r["check"]: r for r in results}
-    for check in CUBE_SHOW_CHECKS:
+    for check in [c for c, _ in QA_CHECKS["imaging"] if c in CUBE_SHOW_CHECKS]:
         assert status[check]["status"] == "failed"
         assert "derived directory unreadable" in status[check]["reason"]
     assert status["cube_statistics"]["status"] == "done"

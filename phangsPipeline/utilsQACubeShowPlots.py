@@ -154,16 +154,21 @@ class CubeShowData(object):
             self._run(need_second=True)
         return (self._second['density'])
 
-    def channel_planes(self):
+    def channel_planes(self, with_pb=False):
         """
         Generator of (index, c1, n1, m1, r1) planes of every channel,
         on the data-cube grid (CubeShowInputs.get_planes), reading the
-        cubes again. Statistics must be computed first (stats()).
+        cubes again; with_pb=True adds the pb plane (CubeShowInputs.
+        get_pb_plane) and the data-cube header: (index, c1, n1, m1,
+        r1, pb, header).
         """
         with self._open() as inputs:
             for i in range(inputs.shape[0]):
                 c1p, n1p, m1p, r1p = inputs.get_planes(i)
-                yield ((i, c1p, n1p, m1p, r1p))
+                if with_pb:
+                    yield ((i, c1p, n1p, m1p, r1p, inputs.get_pb_plane(i), inputs.header))
+                else:
+                    yield ((i, c1p, n1p, m1p, r1p))
 
 
 def _get_cube_show_data(infile=None, cube_show=None, noise_file='', mask_file='',

@@ -637,6 +637,7 @@ class CubeShowInputs(object):
         self._n1 = None
         self._m1 = None
         self._r1 = None
+        self._pb = None
 
     def __enter__(self):
         return (self)
@@ -676,6 +677,16 @@ class CubeShowInputs(object):
             m1p = np.zeros(self.shape[1:], dtype=bool)
         r1p = self._r1.get_plane(ichan) if self._r1 is not None else None
         return ((c1p, n1p, m1p, r1p))
+
+    def get_pb_plane(self, ichan):
+        """
+        Primary-beam plane of channel ichan as float32 (as the original's
+        driver), or an all-NaN plane if there is no pb cube of the
+        shape of the data cube (the pb is never regridded).
+        """
+        if self._pb is None:
+            return (np.full(self.shape[1:], np.nan, dtype=np.float32))
+        return (np.array(self._pb[ichan], dtype=np.float32))
 
 
 def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
@@ -760,6 +771,8 @@ def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
                                    % (pb_file, pb_shape, ref_shape))
                 else:
                     inputs.files['pb'] = pb_file
+                    _, inputs._pb = inputs._stack.enter_context(
+                        utilsQACubePlots.open_qa_cube(infile=pb_file))
             except Exception as e:
                 logger.warning("Could not open pb cube %s: %s" % (pb_file, str(e)))
     except Exception:

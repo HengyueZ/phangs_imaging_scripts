@@ -38,7 +38,12 @@ channel-averaged noise cubes; the density spectra (2D histograms of pixel
 value against channel, with the per-channel statistics on top); the rms
 and noise per channel; the moment-0 map of the whole cube; and one map per
 channel of the data, residual, noise and their ratios (in a sub-directory
-``cube_show_channel_maps``, with one table for the set). They use the derived noise cube (put on the
+``cube_show_channel_maps``, with one table for the set). Each channel also
+gets a panel figure (imaging: image, residual, residual in the mask, mask
+and primary beam; postprocessed: cube, noise, mask and primary beam), with
+per-channel fluxes, residual rms, noise, masked fraction and maximum
+primary-beam correction in one table, which are then plotted against
+channel (``Plot_diagnostic_info_*``). They use the derived noise cube (put on the
 grid and in the unit of the cube) and a mask (the clean mask for the
 imaging cube if it exists, else the derived strict mask, else the broad
 mask). Their statistics are computed once per cube, reading one channel at
