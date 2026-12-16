@@ -206,6 +206,10 @@ def test_loop_qa_found_input(key_handler):
         ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done"),
         ("datahisto", "done"), ("datahisto_zoom", "done"), ("residshisto", "skipped"),
         ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
+        ("c1_stats_per_channel", "done"), ("c1_stats_per_channel_zoom", "done"), ("c1_stats_per_channel_mask", "done"),
+        ("c1_stats_per_channel_zoom_mask", "done"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
+        ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
+        ("c1mom0", "done"), ("c1mom0_sat", "done"), ("cube_show_channel_maps", "done"),
         ("summary", "done")]
     assert results[0]["reason"] == (
         "missing residual (testgal_C1_co21_residual.fits), mask (testgal_C1_co21_mask.fits), "
@@ -252,15 +256,20 @@ def test_loop_qa_existing_output_skipped(key_handler):
         ("cube_statistics", "skipped"), ("beam_info", "skipped"), ("channel_maps", "skipped"),
         ("datahisto", "skipped"), ("datahisto_zoom", "skipped"), ("residshisto", "skipped"),
         ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
+        ("c1_stats_per_channel", "skipped"), ("c1_stats_per_channel_zoom", "skipped"), ("c1_stats_per_channel_mask", "skipped"),
+        ("c1_stats_per_channel_zoom_mask", "skipped"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
+        ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
+        ("c1mom0", "skipped"), ("c1mom0_sat", "skipped"), ("cube_show_channel_maps", "skipped"),
         ("summary", "skipped")]
-    for i in [1, 3, 4, 5, 9]:
+    for i in [1, 3, 4, 5, 9, 10, 11, 12, 18, 19, 20, 21]:
         assert results[i]["reason"].startswith("output exists")
 
     # The default remakes them
     results = qa_handler.loop_qa(do_imaging=True)
     assert [r["status"] for r in results] == [
         "failed", "done", "skipped", "done", "done", "done", "skipped", "skipped", "skipped",
-        "done"]
+        "done", "done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped",
+        "done", "done", "done", "done"]
 
 
 def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
@@ -281,6 +290,10 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
         ("cube_statistics", "failed"), ("beam_info", "skipped"), ("channel_maps", "failed"),
         ("datahisto", "failed"), ("datahisto_zoom", "failed"), ("residshisto", "skipped"),
         ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
+        ("c1_stats_per_channel", "failed"), ("c1_stats_per_channel_zoom", "failed"), ("c1_stats_per_channel_mask", "failed"),
+        ("c1_stats_per_channel_zoom_mask", "failed"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
+        ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
+        ("c1mom0", "failed"), ("c1mom0_sat", "failed"), ("cube_show_channel_maps", "done"),
         ("summary", "failed")]
 
 
@@ -300,6 +313,10 @@ def test_loop_qa_unreadable_input(key_handler):
         ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed"),
         ("datahisto", "failed"), ("datahisto_zoom", "failed"),
         ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
+        ("c1_stats_per_channel", "failed"), ("c1_stats_per_channel_zoom", "failed"), ("c1_stats_per_channel_mask", "failed"),
+        ("c1_stats_per_channel_zoom_mask", "failed"), ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"),
+        ("rms_per_channel", "skipped"), ("c1mom0", "failed"), ("c1mom0_sat", "failed"),
+        ("cube_show_channel_maps", "failed"),
         ("summary", "done")]
 
 
@@ -652,7 +669,7 @@ def test_associated_files_dry_run(key_handler):
     write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
 
     results = _qa_handler(key_handler, dry_run=True).loop_qa(do_imaging=True)
-    assert [r["status"] for r in results] == ["skipped"] * 10
+    assert [r["status"] for r in results] == ["skipped"] * 22
     assert results[0]["check"] == "associated_files"
 
 

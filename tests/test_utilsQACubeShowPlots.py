@@ -1,9 +1,8 @@
-"""Tests for utilsQACubeShowPlots (cube_show histograms, issues #26-#29).
+"""Tests for utilsQACubeShowPlots (cube_show histograms, issues #26-#29;
+density spectra, rms per channel, moment 0 and channel maps, #30-#33).
 
-The histograms are compared with the original's computation on full
-arrays (diagnostics/cube_show_plots.py: plot_data_histograms,
-plot_residuals_histogram, plot_noise_cube_histogram,
-plot_avnoise_histogram).
+The plotted values are compared with the original's computation on
+full arrays (diagnostics/cube_show_plots.py and cube_show_stats.py).
 """
 
 import os
@@ -162,7 +161,7 @@ def test_histograms_share_one_computation(cube_show, monkeypatch):
 
     cs, files, tmp_path = cube_show
     calls = {"stats": 0, "hists": 0}
-    orig_stats, orig_hists = qacs.compute_cube_show_stats, qacs.compute_cube_show_histograms
+    orig_stats, orig_hists = qacs.compute_cube_show_stats, qacs.compute_cube_show_second_pass
 
     def count_stats(**kw):
         calls["stats"] += 1
@@ -173,8 +172,9 @@ def test_histograms_share_one_computation(cube_show, monkeypatch):
         return orig_hists(*a)
 
     monkeypatch.setattr(qacs, "compute_cube_show_stats", count_stats)
-    monkeypatch.setattr(qacs, "compute_cube_show_histograms", count_hists)
-    for name in ["datahisto", "datahisto_zoom", "residshisto", "noisehisto", "avnoisehisto"]:
+    monkeypatch.setattr(qacs, "compute_cube_show_second_pass", count_hists)
+    for name in ["datahisto", "datahisto_zoom", "residshisto", "noisehisto", "avnoisehisto",
+                 "c1_stats_per_channel", "r1_stats_per_channel_mask"]:
         fn = getattr(qacsp, "plot_cube_show_" + name)
         assert fn(infile=files["cube_file"], outfile_root=str(tmp_path / name),
                   stage="imaging", cube_show=cs) is not None
@@ -251,3 +251,199 @@ def test_empty_quarter_does_not_fail(tmp_path):
     assert qacsp.plot_cube_show_datahisto(infile=cube, outfile_root=root, stage="imaging")
     t = Table.read(root + ".ecsv")
     assert t["count_quarter"].sum() == 0 and np.isfinite(t.meta["ymax"])
+
+
+# Density spectra, rms per channel, moment 0, channel maps (#30-#33)
+
+def _ref_density(cube, x0, x1, y0, y1, mask=None):
+    """compute_channel_value_density of the original, on the full cube."""
+    density = np.zeros((x1 - x0 + 1, 1000))
+    for i in range(x0, x1 + 1):
+        v = cube[i]
+        sel = np.isfinite(v) & (v >= y0) & (v < y1)
+        if mask is not None:
+            sel = sel & mask[i]
+        if sel.any():
+            density[i - x0] = np.histogram(v[sel], bins=1000, range=(y0, y1))[0]
+    return density
+
+
+@pytest.mark.parametrize("variant", ["c1_stats_per_channel", "c1_stats_per_channel_zoom",
+                                     "c1_stats_per_channel_mask",
+                                     "c1_stats_per_channel_zoom_mask",
+                                     "r1_stats_per_channel", "r1_stats_per_channel_mask",
+                                     "n1_stats_per_channel", "n1_stats_per_channel_mask"])
+def test_density_matches_original(cube_show, variant):
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    cs, files, tmp_path = cube_show
+    root = str(tmp_path / variant)
+    png = getattr(qacsp, "plot_cube_show_" + variant)(
+        infile=files["cube_file"], outfile_root=root, stage="imaging", cube_show=cs)
+    assert png == root + ".png"
+    from PIL import Image
+    assert Image.open(png).size == (1500, 1000)
+
+    c1, n1, m1, r1 = _data(files)
+    cstr = cs.stats()
+    key = variant[:2]
+    mask = variant.endswith("_mask")
+    zoom = "_zoom" in variant
+    nchan = c1.shape[0]
+    x0, x1 = ((cstr["emission_startchan"], cstr["emission_endchan"]) if mask
+              else (0, nchan - 1))
+    # y ranges as in plot_density_spectrum, on the full arrays
+    if key == "c1":
+        p1, p99 = cstr["c1_chanp1"], cstr["c1_chanp99"]
+        if zoom:
+            ylim = max(abs(np.nanmax(p1)) / 5., abs(np.nanmin(p99) / 3.))
+            yr = [-1.25 * ylim, 1.25 * ylim]
+        else:
+            ymin, ymax = np.nanmin(p99), abs(np.nanmax(p1))
+            yr = ([1.25 * ymin, 1.25 * ymax] if ymin < 0 else
+                  [0.75 * ymin, 1.25 * ymax] if ymin > 0 else [-0.1 * ymax, 1.25 * ymax])
+        cube = c1
+    elif key == "r1":
+        ymax = 1.3 * abs(float(np.nanmax(r1)))
+        yr = [-ymax, ymax]
+        cube = r1
+    else:
+        yr = [0.6 * float(np.nanmin(n1)), 1.3 * abs(float(np.nanmax(n1)))]
+        cube = n1
+    ref = _ref_density(cube, x0, x1, yr[0], yr[1], mask=m1 if mask else None)
+
+    t = Table.read(root + ".ecsv")
+    assert (t.meta["x0"], t.meta["x1"]) == (x0, x1)
+    assert [t.meta["y0"], t.meta["y1"]] == [float(yr[0]), float(yr[1])]
+    np.testing.assert_array_equal(np.asarray(t["density"]), ref)
+    assert list(t["channel"]) == list(range(x0 + 1, x1 + 2))
+    np.testing.assert_array_equal(t["median"], cstr[key + "_chanmed" + ("_m" if mask else "")][x0:x1 + 1])
+    assert ("rms" in t.colnames) == (key != "n1")
+    # Peak line: left edge of the densest bin
+    yloc = yr[0] + np.arange(1000) * ((yr[1] - yr[0]) / 1000.)
+    for i, row in enumerate(ref):
+        if row.sum() > 0:
+            assert t["peak_density"][i] == yloc[np.argmax(row)]
+        else:
+            assert np.isnan(t["peak_density"][i])
+
+
+def test_density_conditions(tmp_path):
+    """As plot_all_density_spectra: r1 only with a residual, n1 only with
+    a finite noise value, the _mask variants also without a mask (bug
+    kept, #38)."""
+    from phangsPipeline import utilsQA
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path, residual=False)
+    cube = files["cube_file"]
+    cs = qacsp.CubeShowData(cube_file=cube)
+    for variant in ["r1_stats_per_channel", "n1_stats_per_channel_mask"]:
+        with pytest.raises(utilsQA.QACheckSkipped):
+            getattr(qacsp, "plot_cube_show_" + variant)(
+                infile=cube, outfile_root=str(tmp_path / variant), stage="imaging",
+                cube_show=cs)
+    with pytest.raises(utilsQA.QACheckSkipped):
+        qacsp.plot_cube_show_rms_per_channel(infile=cube, outfile_root=str(tmp_path / "rms"),
+                                             stage="imaging", cube_show=cs)
+    root = str(tmp_path / "c1_stats_per_channel_mask")
+    assert qacsp.plot_cube_show_c1_stats_per_channel_mask(
+        infile=cube, outfile_root=root, stage="imaging", cube_show=cs)
+    t = Table.read(root + ".ecsv")
+    # No mask: all channels, no pixel in the mask, NaN statistics
+    assert len(t) == 8 and np.asarray(t["density"]).sum() == 0
+    assert np.all(np.isnan(t["median"]))
+
+
+def test_rms_per_channel(cube_show):
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    cs, files, tmp_path = cube_show
+    root = str(tmp_path / "rms_per_channel")
+    png = qacsp.plot_cube_show_rms_per_channel(infile=files["cube_file"], outfile_root=root,
+                                               stage="imaging", cube_show=cs)
+    from PIL import Image
+    assert Image.open(png).size == (1500, 670)
+    c1, n1, m1, r1 = _data(files)
+    cstr = cs.stats()
+    t = Table.read(root + ".ecsv")
+    assert t.meta["ymin"] == 0.6 * float(np.nanmin(n1))
+    assert t.meta["ymax"] == 1.3 * abs(float(np.nanmax(n1)))
+    for col in ["c1_chanrms", "n1_chanmed", "c1_chanrms_nom", "n1_chanmed_nom"]:
+        np.testing.assert_array_equal(t[col], cstr[col])
+    assert list(t["channel"]) == list(range(1, c1.shape[0] + 1))
+
+
+@pytest.mark.parametrize("saturated", [False, True])
+def test_c1mom0(cube_show, saturated):
+    from phangsPipeline import utilsQACubeShow as qacs
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    cs, files, tmp_path = cube_show
+    name = "c1mom0_sat" if saturated else "c1mom0"
+    root = str(tmp_path / name)
+    png = getattr(qacsp, "plot_cube_show_" + name)(
+        infile=files["cube_file"], outfile_root=root, stage="imaging", cube_show=cs)
+    from PIL import Image
+    assert Image.open(png).size == (1000, 1000)
+    c1, n1, m1, r1 = _data(files)
+    cstr = cs.stats()
+    # The original: np.nansum over the channels (all-NaN pixels become 0)
+    mom0 = np.nansum(c1, axis=0) * cstr["c1_chanw"]
+    t = Table.read(root + ".ecsv")
+    assert t["vmin"][0] == float(np.nanmin(mom0))
+    assert t["vmax"][0] == qacs.idl_percentile(mom0, 30 if saturated else 5)
+    assert t["n_zero"][0] == np.count_nonzero(mom0 == 0) > 0
+    np.testing.assert_array_equal(cstr["c1_chansum_map"] * cstr["c1_chanw"], mom0)
+
+
+def test_channel_maps(cube_show):
+    from phangsPipeline import utilsQA
+    from phangsPipeline import utilsQACubeShow as qacs
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    cs, files, tmp_path = cube_show
+    root = str(tmp_path / "cube_show_channel_maps")
+    out = qacsp.plot_cube_show_channel_maps(infile=files["cube_file"], outfile_root=root,
+                                            stage="imaging", cube_show=cs)
+    assert out == root + ".ecsv"
+    c1, n1, m1, r1 = _data(files)
+    nchan = c1.shape[0]
+    t = Table.read(out)
+    assert len(t) == 5 * nchan
+    assert sorted(set(t["kind"])) == ["c1", "n1", "r1", "s1", "t1"]
+    for f in t["png_file"]:
+        assert os.path.isfile(os.path.join(root, f))
+    from PIL import Image
+    assert Image.open(os.path.join(root, "c1_chan001.png")).size == (536, 536)
+
+    # Colour ranges: 15th to 99.5th percentile of the whole cube
+    for kind, cube in (("c1", c1), ("r1", r1), ("n1", n1)):
+        rows = t[t["kind"] == kind]
+        assert np.all(rows["vmin"] == qacs.idl_percentile(cube, 85))
+        assert np.all(rows["vmax"] == qacs.idl_percentile(cube, 0.5))
+    # s1 = |c1/n1| only inside the mask
+    for k in range(nchan):
+        s1 = np.abs(c1[k] / n1[k])
+        s1[~m1[k] | ~np.isfinite(c1[k])] = np.nan
+        row = t[(t["kind"] == "s1") & (t["chan_index"] == k)][0]
+        assert row["n_finite"] == np.count_nonzero(np.isfinite(s1))
+        assert row["contour"] == False  # noqa: E712
+    c1rows = t[t["kind"] == "c1"]
+    assert list(c1rows["contour"]) == [bool(m1[k].any()) for k in range(nchan)]
+
+    with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
+        qacsp.plot_cube_show_channel_maps(infile=files["cube_file"], outfile_root=root,
+                                          stage="imaging", cube_show=cs, overwrite=False)
+
+
+def test_channel_maps_without_noise_and_residual(tmp_path):
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path, nchan=4, residual=False)
+    files.pop("noise_file")
+    root = str(tmp_path / "cube_show_channel_maps")
+    out = qacsp.plot_cube_show_channel_maps(infile=files["cube_file"], outfile_root=root,
+                                            stage="postprocess", mask_file=files["mask_file"])
+    t = Table.read(out)
+    assert list(t["kind"]) == ["c1"] * 4

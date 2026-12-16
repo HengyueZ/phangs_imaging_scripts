@@ -97,6 +97,18 @@ QA_CHECKS = {
         ('residshisto', utilsQACubeShowPlots.plot_cube_show_residshisto),  # issue #27
         ('noisehisto', utilsQACubeShowPlots.plot_cube_show_noisehisto),  # issue #28
         ('avnoisehisto', utilsQACubeShowPlots.plot_cube_show_avnoisehisto),  # issue #29
+        ('c1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel),  # issue #30
+        ('c1_stats_per_channel_zoom', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_zoom),  # issue #30
+        ('c1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_mask),  # issue #30
+        ('c1_stats_per_channel_zoom_mask', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_zoom_mask),  # issue #30
+        ('r1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_r1_stats_per_channel),  # issue #30
+        ('r1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_r1_stats_per_channel_mask),  # issue #30
+        ('n1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_n1_stats_per_channel),  # issue #30
+        ('n1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_n1_stats_per_channel_mask),  # issue #30
+        ('rms_per_channel', utilsQACubeShowPlots.plot_cube_show_rms_per_channel),  # issue #31
+        ('c1mom0', utilsQACubeShowPlots.plot_cube_show_c1mom0),  # issue #32
+        ('c1mom0_sat', utilsQACubeShowPlots.plot_cube_show_c1mom0_sat),  # issue #32
+        ('cube_show_channel_maps', utilsQACubeShowPlots.plot_cube_show_channel_maps),  # issue #33
         ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'postprocess': [
@@ -107,6 +119,16 @@ QA_CHECKS = {
         ('datahisto_zoom', utilsQACubeShowPlots.plot_cube_show_datahisto_zoom),  # issue #26
         ('noisehisto', utilsQACubeShowPlots.plot_cube_show_noisehisto),  # issue #28
         ('avnoisehisto', utilsQACubeShowPlots.plot_cube_show_avnoisehisto),  # issue #29
+        ('c1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel),  # issue #30
+        ('c1_stats_per_channel_zoom', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_zoom),  # issue #30
+        ('c1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_mask),  # issue #30
+        ('c1_stats_per_channel_zoom_mask', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_zoom_mask),  # issue #30
+        ('n1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_n1_stats_per_channel),  # issue #30
+        ('n1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_n1_stats_per_channel_mask),  # issue #30
+        ('rms_per_channel', utilsQACubeShowPlots.plot_cube_show_rms_per_channel),  # issue #31
+        ('c1mom0', utilsQACubeShowPlots.plot_cube_show_c1mom0),  # issue #32
+        ('c1mom0_sat', utilsQACubeShowPlots.plot_cube_show_c1mom0_sat),  # issue #32
+        ('cube_show_channel_maps', utilsQACubeShowPlots.plot_cube_show_channel_maps),  # issue #33
         ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'derived': [
@@ -126,7 +148,11 @@ QA_CHECKS = {
 # cube when the first of them runs (decided 2026-12-14, QA_PLAN §9)
 
 CUBE_SHOW_CHECKS = ['datahisto', 'datahisto_zoom', 'residshisto', 'noisehisto',
-                    'avnoisehisto']
+                    'avnoisehisto', 'c1_stats_per_channel', 'c1_stats_per_channel_zoom',
+                    'c1_stats_per_channel_mask', 'c1_stats_per_channel_zoom_mask',
+                    'r1_stats_per_channel', 'r1_stats_per_channel_mask',
+                    'n1_stats_per_channel', 'n1_stats_per_channel_mask',
+                    'rms_per_channel', 'c1mom0', 'c1mom0_sat', 'cube_show_channel_maps']
 
 
 class QAHandler(handlerTemplate.HandlerTemplate):
