@@ -200,6 +200,30 @@ def test_idl_percentile():
     assert np.isnan(qacs.idl_percentile([np.nan], 5))
 
 
+def test_idl_percentiles_equal_full_sort():
+    """One partition gives the values of a full sort per percentage
+    (the original's method, before issue #66), also with ties, NaNs,
+    infinities, float32 input and repeated percentages."""
+    from phangsPipeline import utilsQACubeShow as qacs
+
+    def by_sort(array, perc):
+        s = np.asarray(array, dtype=np.float64).ravel()
+        s = np.sort(s[np.isfinite(s)])
+        n = s.size
+        return float(s[int(np.clip(n - int(n * (perc / 100.0)), 0, n - 1))])
+
+    rng = np.random.default_rng(3)
+    percs = [99.5, 0.5, 90, 10, 85, 1, 25, 75, 99, 50, 0, 100, 25]
+    for a in [rng.normal(size=10001).astype(np.float32),
+              rng.integers(0, 5, size=(37, 41)).astype(float),
+              np.concatenate([rng.normal(size=999), [np.nan, np.inf, -np.inf]]),
+              np.array([2.5])]:
+        got = qacs.idl_percentiles(a, percs)
+        assert got == [by_sort(a, p) for p in percs]
+        assert got == [qacs.idl_percentile(a, p) for p in percs]
+    assert all(np.isnan(qacs.idl_percentiles([np.nan, np.inf], [1, 99])))
+
+
 def test_basic_stats_and_quarter():
     from phangsPipeline import utilsQACubeShow as qacs
 

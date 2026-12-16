@@ -163,14 +163,34 @@ def idl_percentile(array, perc):
     Returns:
         float: The value; NaN if there is no finite value.
     """
-    sarray = np.asarray(array, dtype=np.float64).ravel()
-    sarray = sarray[np.isfinite(sarray)]
+    return (idl_percentiles(array, [perc])[0])
+
+
+def idl_percentiles(array, percs):
+    """
+    idl_percentile for several percentages at once: one conversion and
+    one np.partition with all the ranks instead of a full sort per
+    percentage (issue #66). The values are identical: the element at
+    a rank after a partition is the element at that rank after a sort.
+
+    Args:
+        array (array): Input data.
+        percs (list of float): Percentages of the data above the
+            levels (0-100).
+
+    Returns:
+        list of float: The values, in the order of percs; NaNs if
+        there is no finite value.
+    """
+    sarray = np.asarray(array).ravel()
+    # Drop the NaNs before converting: the same values, less to copy
+    sarray = sarray[np.isfinite(sarray)].astype(np.float64)
     n = sarray.size
     if n == 0:
-        return (np.nan)
-    sarray = np.sort(sarray)
-    x = int(np.clip(n - int(n * (perc / 100.0)), 0, n - 1))
-    return (float(sarray[x]))
+        return ([np.nan] * len(percs))
+    ranks = [int(np.clip(n - int(n * (perc / 100.0)), 0, n - 1)) for perc in percs]
+    sarray = np.partition(sarray, sorted(set(ranks)))
+    return ([float(sarray[x]) for x in ranks])
 
 
 def sigfig(number, nfig=3, sci=True):
@@ -911,10 +931,9 @@ def _per_channel_plane_stats(plane, sel, base, suffix, out, with_rms=True):
     out[base + 'med' + suffix].append(float(np.median(v)))
     if with_rms:
         out[base + 'rms' + suffix].append(robust_sigma(v))
-    out[base + 'p1' + suffix].append(idl_percentile(v, 1))
-    out[base + 'p25' + suffix].append(idl_percentile(v, 25))
-    out[base + 'p75' + suffix].append(idl_percentile(v, 75))
-    out[base + 'p99' + suffix].append(idl_percentile(v, 99))
+    percs = (1, 25, 75, 99)
+    for perc, value in zip(percs, idl_percentiles(v, percs)):
+        out[base + 'p%d' % perc + suffix].append(value)
 
 
 def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
@@ -1198,8 +1217,8 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
         if key not in samplers:
             continue
         values = samplers[key].values()
-        cstr[key + '_percentiles'] = {perc: idl_percentile(values, perc)
-                                      for perc in CUBE_PERCENTILES[key]}
+        percs = CUBE_PERCENTILES[key]
+        cstr[key + '_percentiles'] = dict(zip(percs, idl_percentiles(values, percs)))
 
     cstr['c1_chansum_map'] = c1_sum
 
