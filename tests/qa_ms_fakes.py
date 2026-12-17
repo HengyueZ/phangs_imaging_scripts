@@ -13,17 +13,30 @@ import os
 
 import numpy as np
 
-SUBTABLES = ['SPECTRAL_WINDOW', 'FIELD', 'ANTENNA', 'OBSERVATION']
+SUBTABLES = ['SPECTRAL_WINDOW', 'FIELD', 'ANTENNA', 'OBSERVATION', 'DATA_DESCRIPTION', 'STATE']
+
+# Antenna pairs of the main-table rows, in turn: two autocorrelations,
+# and every pair of the five antennas but (3, 4), which is never
+# correlated (the baselines in the data are 9 of the 10 pairs)
+ROW_PAIRS = [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (1, 2), (1, 3), (1, 4), (2, 3), (2, 4),
+             (1, 1)]
 
 
 def make_fake_ms(nrow=50, same_nchan=True, seed=1):
-    """A small MS: 3 spectral windows, 3 fields, 5 antennas (4 x 12m, 1 x 7m), 1 observation."""
+    """
+    A small MS: 4 spectral windows (3 in the data, and a WVR window
+    that isn't), 4 fields (3 target pointings and a calibrator 5 deg
+    away, observed with a CALIBRATE state), 5 antennas (4 x 12m, 1 x
+    7m), 1 observation; main-table rows cycle through ROW_PAIRS, the
+    data descriptions 0-2 (= windows 0-2), and fields 0-2 (target) with
+    every fifth row on the calibrator.
+    """
 
     rng = np.random.default_rng(seed)
-    nchans = [4, 4, 4] if same_nchan else [4, 8, 4]
+    nchans = [4, 4, 4, 4] if same_nchan else [4, 8, 4, 4]
     chan_freq, chan_width = [], []
     for ispw, nchan in enumerate(nchans):
-        start = 230.0e9 + ispw * 2.0e9
+        start = 230.0e9 + ispw * 2.0e9 if ispw < 3 else 184.0e9
         chan_freq.append(start + np.arange(nchan) * 1.0e6)
         chan_width.append(np.full(nchan, 1.0e6))
     if same_nchan:
@@ -31,23 +44,36 @@ def make_fake_ms(nrow=50, same_nchan=True, seed=1):
         chan_width = np.array(chan_width)
 
     ra0, dec0 = np.radians(41.58), np.radians(-30.27)
-    phase_dir = np.array([[[ra0 + 1e-4 * k, dec0 - 5e-5 * k]] for k in range(3)])  # (nfield, 1, 2)
+    phase_dir = np.array([[[ra0 + 1e-4 * k, dec0 - 5e-5 * k]] for k in range(3)]
+                         + [[[ra0 + np.radians(5.0), dec0]]])  # (nfield, 1, 2)
 
     positions = np.array([[2225061.0, -5440057.0, -2481681.0]]) + rng.normal(0, 200, (5, 3))
 
+    rows = np.arange(nrow)
+    pairs = np.array([ROW_PAIRS[i % len(ROW_PAIRS)] for i in rows]).reshape(nrow, 2)
+    calibrator = rows % 5 == 4
+    field = np.where(calibrator, 3, rows % 3)
+
     return {
-        'MAIN': {'UVW': rng.normal(0, 300.0, (nrow, 3))},
+        'MAIN': {
+            'UVW': rng.normal(0, 300.0, (nrow, 3)),
+            'ANTENNA1': pairs[:, 0].astype(np.int32),
+            'ANTENNA2': pairs[:, 1].astype(np.int32),
+            'DATA_DESC_ID': (rows % 3).astype(np.int32),
+            'FIELD_ID': field.astype(np.int32),
+            'STATE_ID': calibrator.astype(np.int32),
+        },
         'SPECTRAL_WINDOW': {
-            'NAME': ['SPW_%d' % k for k in range(3)],
+            'NAME': ['SPW_%d' % k for k in range(3)] + ['WVR#NOMINAL'],
             'NUM_CHAN': np.array(nchans, dtype=np.int32),
             'TOTAL_BANDWIDTH': np.array([n * 1.0e6 for n in nchans]),
-            'REF_FREQUENCY': np.array([230.0e9 + k * 2.0e9 for k in range(3)]),
+            'REF_FREQUENCY': np.array([230.0e9 + k * 2.0e9 for k in range(3)] + [184.0e9]),
             'CHAN_FREQ': chan_freq,
             'CHAN_WIDTH': chan_width,
         },
         'FIELD': {
-            'NAME': ['NGC1097_%d' % k for k in range(3)],
-            'CODE': ['none'] * 3,
+            'NAME': ['NGC1097'] * 3 + ['J0334-4008'],
+            'CODE': ['none'] * 4,
             'PHASE_DIR': phase_dir,
         },
         'ANTENNA': {
@@ -61,6 +87,12 @@ def make_fake_ms(nrow=50, same_nchan=True, seed=1):
             'RELEASE_DATE': np.array([5.0e9]),
             'TELESCOPE_NAME': ['ALMA'],
             'TIME_RANGE': np.array([[5.0e9, 5.0e9 + 7200.0]]),
+        },
+        'DATA_DESCRIPTION': {
+            'SPECTRAL_WINDOW_ID': np.array([0, 1, 2], dtype=np.int32),
+        },
+        'STATE': {
+            'OBS_MODE': ['OBSERVE_TARGET#ON_SOURCE', 'CALIBRATE_PHASE#ON_SOURCE'],
         },
     }
 

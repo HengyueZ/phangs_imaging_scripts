@@ -108,8 +108,11 @@ observations, uv distances) and four plots, the uv coverage, the field
 coverage, the spectral window coverage and the baseline distribution, in
 ``ms/{target}_{project}_{array_tag}_{obsnum}/``. These checks read the MS
 with casatools (only casatools is needed, not the rest of CASA); without
-it they are recorded as skipped. As for the other plots, they follow the
-original package, including its known bugs (issue #58).
+it they are recorded as skipped. The main table is read in chunks of rows.
+The uv coverage uses every cross-correlation row (the plot shows a seeded
+sample of at most 1e5 points, in kλ), the baselines are the antenna pairs
+in the data, and the field coverage shows the target pointings with circles
+of the primary-beam radius (1.13 λ/D / 2), as offsets in arcsec.
 
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
