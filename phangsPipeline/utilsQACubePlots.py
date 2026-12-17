@@ -53,12 +53,42 @@ BEAM_INFO_STAGES = ['imaging', 'postprocess', 'derived']
 # Reading cubes
 ##############################################################
 
+class _ChannelReader(object):
+    """
+    Read single channels of a FITS cube without reading the rest: a
+    thin wrapper around astropy's hdu.section (issue #52). Indexing
+    (reader[ichan], or any other slice) reads only the requested part
+    from disk, with BSCALE/BZERO applied, and returns a numpy array.
+    shape and ndim come from the header, so they don't touch the data.
+
+    It is not an array: converting it to one (np.asarray(reader), or a
+    numpy function on the whole reader such as np.nanmedian(reader))
+    raises a TypeError, instead of quietly reading the whole cube
+    channel by channel into memory, which is what issue #52 avoids.
+    """
+
+    def __init__(self, hdu, shape):
+        self._hdu = hdu
+        self.shape = shape
+        self.ndim = len(shape)
+
+    def __getitem__(self, key):
+        return self._hdu.section[key]
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __array__(self, dtype=None, copy=None):
+        raise TypeError("The QA cube reader is not an array: read channels with "
+                        "data[ichan] (issue #52), not the whole cube.")
+
+
 @contextlib.contextmanager
 def open_qa_cube(infile=None):
     """
-    Open a 3D FITS cube for the QA plots, memory mapped, and yield
-    (header, data) from the primary HDU. Read single channels with
-    data[ichan] inside the with block.
+    Open a 3D FITS cube for the QA plots and yield (header, data)
+    from the primary HDU. Read single channels with data[ichan]
+    inside the with block: each one is read from disk on its own.
 
     As in the original package, the data are read from the primary
     HDU and the number of channels is NAXIS3. The pipeline writes 3D
@@ -66,18 +96,24 @@ def open_qa_cube(infile=None):
     code indexes data[ichan], which only works for a 3D cube, so
     anything else raises a ValueError.
 
-    Only the channels that are indexed are read from disk. This
-    assumes floating-point data, as written by the pipeline: for
-    integer data with BSCALE/BZERO, astropy scales, and so reads,
-    the whole cube on first access.
+    The cube is opened without a memory map and data is a reader on
+    astropy's hdu.section (issue #52): each data[ichan] reads that
+    channel with a file seek, so only the channels in use are in
+    memory. With a memory map, the pages already read count in the
+    memory of the process, which then grows towards the size of the
+    file (NGC 1097 imaging cube: 52.9 instead of 1.3 GiB peak, see
+    the benchmark on issue #25). Integer data with BSCALE/BZERO are
+    scaled one channel at a time, too. hdu.data is never touched,
+    since that would read the whole cube.
 
     Args:
         infile (str): Name of the FITS cube.
 
     Yields:
-        tuple: (header, data), the primary HDU header and the memory
-        mapped data array (nchan, ny, nx). Both are only valid inside
-        the with block; copy what is needed after it.
+        tuple: (header, data), the primary HDU header and a reader
+        with shape (nchan, ny, nx), whose items are numpy arrays read
+        from disk. Both are only valid inside the with block; copy
+        what is needed after it.
 
     Raises:
         ValueError: If the primary HDU does not hold a 3D cube with
@@ -96,18 +132,22 @@ def open_qa_cube(infile=None):
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        with fits.open(infile, memmap=True) as hdulist:
+        with fits.open(infile, memmap=False, lazy_load_hdus=True) as hdulist:
 
-            header = hdulist[0].header
-            data = hdulist[0].data
+            hdu = hdulist[0]
+            header = hdu.header
 
-            if data is None or data.ndim != 3:
+            naxis = int(header.get('NAXIS', 0))
+            if naxis != 3:
                 raise ValueError("Expected a 3D cube in the primary HDU of " + infile)
 
             if header.get('NAXIS3', 0) == 0:
                 raise ValueError("No channels in cube " + infile)
 
-            yield (header, data)
+            # numpy order (nchan, ny, nx)
+            shape = tuple(int(header['NAXIS%d' % k]) for k in range(naxis, 0, -1))
+
+            yield (header, _ChannelReader(hdu, shape))
 
 
 ##############################################################
@@ -171,7 +211,7 @@ def compute_cube_statistics(infile=None):
 
     As in the original package, the data are read from the primary HDU,
     the number of channels is NAXIS3 and the channel index starts at 0.
-    The cube is memory mapped and read one channel at a time.
+    The cube is read one channel at a time (see open_qa_cube).
 
     Args:
         infile (str): Name of the FITS cube.
