@@ -211,8 +211,8 @@ def test_loop_qa_found_input(key_handler):
         ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
         ("c1mom0", "done"), ("c1mom0_sat", "done"), ("cube_show_channel_maps", "done"),
         ("imaging_cube_and_mask", "done"),
-        ("Plot_diagnostic_info_total_flux_per_channel", "done"), ("Plot_diagnostic_info_total_residual_per_channel", "done"),
-        ("Plot_diagnostic_info_rms_noise_per_channel", "done"), ("Plot_diagnostic_info_masked_areal_fraction", "done"),
+        ("Plot_diagnostic_info_total_flux_per_channel", "done"), ("Plot_diagnostic_info_total_residual_per_channel", "skipped"),
+        ("Plot_diagnostic_info_rms_noise_per_channel", "skipped"), ("Plot_diagnostic_info_masked_areal_fraction", "skipped"),
         ("Plot_diagnostic_info_max_pbcorr", "skipped"),
         ("channel_images", "done"), ("spectra", "done"), ("quality_metrics", "done"),
         ("summary", "done")]
@@ -271,7 +271,7 @@ def test_loop_qa_existing_output_skipped(key_handler):
         ("Plot_diagnostic_info_max_pbcorr", "skipped"),
         ("channel_images", "skipped"), ("spectra", "skipped"), ("quality_metrics", "skipped"),
         ("summary", "skipped")]
-    for i in [1, 3, 4, 5, 9, 10, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30]:
+    for i in [1, 3, 4, 5, 9, 10, 18, 19, 20, 21, 22, 27, 28, 29, 30]:
         assert results[i]["reason"].startswith("output exists")
 
     # The default remakes them
@@ -279,7 +279,7 @@ def test_loop_qa_existing_output_skipped(key_handler):
     assert [r["status"] for r in results] == [
         "failed", "done", "skipped", "done", "done", "done", "skipped", "skipped", "skipped",
         "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped",
-        "done", "done", "done", "done", "done", "done", "done", "done", "skipped",
+        "done", "done", "done", "done", "done", "skipped", "skipped", "skipped", "skipped",
         "done", "done", "done", "done"]
 
 
@@ -306,8 +306,8 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
         ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
         ("c1mom0", "failed"), ("c1mom0_sat", "failed"), ("cube_show_channel_maps", "done"),
         ("imaging_cube_and_mask", "done"),
-        ("Plot_diagnostic_info_total_flux_per_channel", "failed"), ("Plot_diagnostic_info_total_residual_per_channel", "failed"),
-        ("Plot_diagnostic_info_rms_noise_per_channel", "failed"), ("Plot_diagnostic_info_masked_areal_fraction", "failed"),
+        ("Plot_diagnostic_info_total_flux_per_channel", "failed"), ("Plot_diagnostic_info_total_residual_per_channel", "skipped"),
+        ("Plot_diagnostic_info_rms_noise_per_channel", "skipped"), ("Plot_diagnostic_info_masked_areal_fraction", "skipped"),
         ("Plot_diagnostic_info_max_pbcorr", "skipped"),
         ("channel_images", "done"), ("spectra", "failed"), ("quality_metrics", "done"),
         ("summary", "failed")]

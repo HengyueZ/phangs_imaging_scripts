@@ -20,9 +20,14 @@ phangs_alma_QA_for_cube_imaging_and_mask.py and
 phangs_alma_QA_for_cube_postprocess.py); the panels are built as in
 the driver diagnostics/cube_show_qa.py.
 
-The figures are those of the original, bugs included (QA_PLAN §3
-rule 9; listed in issue #39). Differences, decided by the team
-(QA_PLAN §9):
+The figures are those of the original, except for the bugs fixed in
+issue #39 (QA_PLAN §10; see the docstrings): no residual or mask
+entries without a residual or mask cube, the masked areal fraction of
+the field of view, Max pbcorr from the positive pb values, the
+residual panels with their own colour range, a 0-1 mask panel, the
+channel number and velocity in the figures, 1-based channels, a
+velocity axis and units in the step plots. Differences, decided by
+the team (QA_PLAN §9):
 
 - The planes come from the shared cube_show inputs
   (utilsQACubeShowPlots.CubeShowData), read one channel at a time.
@@ -75,29 +80,63 @@ PANEL_PREFIX = {'imaging': 'Plot_imaging_cube_and_mask_at_channel_',
 # Per-channel diagnostics
 ##############################################################
 
+def masked_areal_fraction(mask, data):
+    """
+    Fraction of the field of view (finite pixels of data) inside the
+    mask (#39; the original divides by all pixels of the plane, padding
+    included). None if data has no finite pixel.
+    """
+    fov = np.isfinite(data)
+    nfov = np.count_nonzero(fov)
+    if nfov == 0:
+        return (None)
+    return (1.0 * np.count_nonzero(mask.astype(bool) & fov) / float(nfov))
+
+
+def max_pbcorr(pb):
+    """
+    1 / the smallest finite positive pb value (#39; the original needs
+    nanmin(pb) > 0, so a pb plane with 0 outside the PB limit gives
+    nothing). None if there is no such value.
+    """
+    if pb is None:
+        return (None)
+    pb = np.asarray(pb)
+    ok = np.isfinite(pb) & (pb > 0)
+    if not ok.any():
+        return (None)
+    return (float(1.0 / np.min(pb[ok])))
+
+
 def get_imaging_channel_diagnostics(image, residual, mask, pb, noise, velocity=None):
     """
     The diagnostic dictionary of one channel of the imaging cube, as
     plot_imaging_cube_and_mask of the original: name -> {'value',
-    'figure', 'label'}, plus '_velocity_kms'. Bugs kept (#39): the
-    residual entries are always present (a missing residual is an
-    all-NaN plane, so the fluxes are 0 and the rms NaN); the masked
-    areal fraction divides by all pixels of the plane.
+    'figure', 'label'}, plus '_velocity_kms'.
+
+    Fixed (#39): no residual entries without a residual cube (the
+    original fills a NaN plane, so the fluxes are 0 and the rms NaN);
+    no mask entries without a mask (the original: an all-False mask,
+    so 0 inside the mask); the masked areal fraction is that of the
+    field of view (finite image pixels; see masked_areal_fraction);
+    Max pbcorr from the positive pb values (see max_pbcorr).
 
     Args:
         image, residual, mask, pb, noise (array): 2D planes; residual
-            None if there is no residual cube; mask as float (0/1).
+            None if there is no residual cube; mask as float (0/1), or
+            None if there is no mask.
         velocity (float, optional): Channel velocity in km/s.
 
     Returns:
         dict: The diagnostics, in the original's order.
     """
-    if residual is None:
-        residual = np.full(np.shape(image), np.nan)
-    mask_as_bool = mask.astype(bool)
-    nans_as_bool = ~mask_as_bool
-    residual_in_mask = np.copy(residual)
-    residual_in_mask[nans_as_bool] = np.nan
+    has_mask = mask is not None
+    if has_mask:
+        mask_as_bool = mask.astype(bool)
+        nans_as_bool = ~mask_as_bool
+    if residual is not None and has_mask:
+        residual_in_mask = np.copy(residual)
+        residual_in_mask[nans_as_bool] = np.nan
 
     info = {}
     with np.errstate(all='ignore'):
@@ -106,28 +145,32 @@ def get_imaging_channel_diagnostics(image, residual, mask, pb, noise, velocity=N
             info['Total image flux'] = {
                 'value': float(np.nansum(image)), 'figure': 'total_flux_per_channel',
                 'label': 'total flux'}
-            info['Total image flux inside mask'] = {
-                'value': float(np.nansum(image[mask_as_bool & np.isfinite(image)])),
-                'figure': 'total_flux_per_channel', 'label': 'flux inside mask'}
-            info['Total image flux outside mask'] = {
-                'value': float(np.nansum(image[nans_as_bool & np.isfinite(image)])),
-                'figure': 'total_flux_per_channel', 'label': 'flux outside mask'}
-            # Always true (residual None was replaced by a NaN plane
-            # above), so the residual entries are always written, as in
-            # the original (bug kept, #39)
+            if has_mask:
+                info['Total image flux inside mask'] = {
+                    'value': float(np.nansum(image[mask_as_bool & np.isfinite(image)])),
+                    'figure': 'total_flux_per_channel', 'label': 'flux inside mask'}
+                info['Total image flux outside mask'] = {
+                    'value': float(np.nansum(image[nans_as_bool & np.isfinite(image)])),
+                    'figure': 'total_flux_per_channel', 'label': 'flux outside mask'}
             if residual is not None:
                 info['Total residual flux'] = {
                     'value': float(np.nansum(residual)),
                     'figure': 'total_residual_per_channel', 'label': 'total residual'}
-                info['Total residual flux inside mask'] = {
-                    'value': float(np.nansum(residual[mask_as_bool & np.isfinite(residual)])),
-                    'figure': 'total_residual_per_channel', 'label': 'residual inside mask'}
-                info['Total residual flux outside mask'] = {
-                    'value': float(np.nansum(residual[nans_as_bool & np.isfinite(residual)])),
-                    'figure': 'total_residual_per_channel', 'label': 'residual outside mask'}
-                info['RMS in residual inside mask'] = {
-                    'value': float(np.sqrt(np.nanmean(residual_in_mask ** 2))),
-                    'figure': 'rms_noise_per_channel', 'label': 'RMS in residual inside mask'}
+                if has_mask:
+                    info['Total residual flux inside mask'] = {
+                        'value': float(np.nansum(residual[mask_as_bool
+                                                          & np.isfinite(residual)])),
+                        'figure': 'total_residual_per_channel',
+                        'label': 'residual inside mask'}
+                    info['Total residual flux outside mask'] = {
+                        'value': float(np.nansum(residual[nans_as_bool
+                                                          & np.isfinite(residual)])),
+                        'figure': 'total_residual_per_channel',
+                        'label': 'residual outside mask'}
+                    info['RMS in residual inside mask'] = {
+                        'value': float(np.sqrt(np.nanmean(residual_in_mask ** 2))),
+                        'figure': 'rms_noise_per_channel',
+                        'label': 'RMS in residual inside mask'}
                 info['RMS in residual'] = {
                     'value': float(np.sqrt(np.nanmean(residual ** 2))),
                     'figure': 'rms_noise_per_channel', 'label': 'RMS in residual'}
@@ -138,13 +181,15 @@ def get_imaging_channel_diagnostics(image, residual, mask, pb, noise, velocity=N
                 info['Derived noise mean'] = {
                     'value': float(np.nanmean(noise)), 'figure': 'rms_noise_per_channel',
                     'label': 'Derived noise mean'}
-            info['Masked areal fraction'] = {
-                'value': 1.0 * np.count_nonzero(mask.astype(bool)) / float(mask.size),
-                'figure': 'masked_areal_fraction', 'label': 'masked areal fraction'}
-            if pb is not None and np.any(np.isfinite(pb)) and np.nanmin(pb) > 0:
+            frac = masked_areal_fraction(mask, image) if has_mask else None
+            if frac is not None:
+                info['Masked areal fraction'] = {
+                    'value': frac, 'figure': 'masked_areal_fraction',
+                    'label': 'masked areal fraction'}
+            pbcorr = max_pbcorr(pb)
+            if pbcorr is not None:
                 info['Max pbcorr'] = {
-                    'value': float(1.0 / np.nanmin(pb)), 'figure': 'max_pbcorr',
-                    'label': 'maximum pbcorr'}
+                    'value': pbcorr, 'figure': 'max_pbcorr', 'label': 'maximum pbcorr'}
     if velocity is not None and np.isfinite(velocity):
         info['_velocity_kms'] = float(velocity)
     return (info)
@@ -152,13 +197,14 @@ def get_imaging_channel_diagnostics(image, residual, mask, pb, noise, velocity=N
 
 def postprocess_panels(c1p, n1p, m1p, pbp, bunit):
     """The four panels of the postprocessed cube, as the original's
-    driver builds them (cube with histogram, noise, mask, pb)."""
+    driver builds them (cube with histogram, noise, mask, pb). m1p None
+    if there is no mask (#39): the mask panel is N/A."""
     return ([
         {'data': c1p, 'title': r'cube [%s]' % bunit, 'cmap': 'viridis', 'hist': True,
          'role': 'cube'},
         {'data': n1p, 'title': r'noise', 'cmap': 'viridis', 'hist': False, 'role': 'noise'},
-        {'data': m1p.astype(float), 'title': r'mask', 'cmap': 'hot', 'hist': False,
-         'role': 'mask'},
+        {'data': m1p.astype(float) if m1p is not None else None, 'title': r'mask',
+         'cmap': 'hot', 'hist': False, 'role': 'mask'},
         {'data': pbp, 'title': r'pb', 'cmap': 'hot', 'hist': False, 'role': 'pb'},
     ])
 
@@ -167,14 +213,18 @@ def get_postprocess_channel_diagnostics(cube_panels, velocity=None):
     """
     The diagnostic dictionary of one channel of the postprocessed cube,
     as plot_postprocess_cubes of the original, from its panel list
-    (see postprocess_panels). Bugs kept (#39): an all-False mask
-    (no mask file) gives 0 inside the mask and a 0 areal fraction,
-    which divides by all pixels of the plane.
+    (see postprocess_panels). Fixed (#39): no mask entries without a
+    mask (mask panel data None; the original: an all-False mask, so 0
+    inside the mask); the masked areal fraction is that of the field
+    of view (finite cube pixels); Max pbcorr from the positive pb
+    values.
     """
-    mask = None
+    mask = cube = None
     for p in cube_panels:
         if p.get('role') == 'mask':
             mask = p['data']
+        elif p.get('role') == 'cube':
+            cube = p['data']
     mask_as_bool = mask.astype(bool) if mask is not None else None
 
     info = {}
@@ -203,26 +253,40 @@ def get_postprocess_channel_diagnostics(cube_panels, velocity=None):
                         'value': float(np.nanmean(data)),
                         'figure': 'rms_noise_per_channel', 'label': 'Derived noise mean'}
             elif role == 'mask':
-                info['Masked areal fraction'] = {
-                    'value': 1.0 * np.count_nonzero(mask_as_bool) / float(mask.size),
-                    'figure': 'masked_areal_fraction', 'label': 'masked areal fraction'}
+                frac = None
+                if mask is not None:
+                    frac = masked_areal_fraction(mask, cube if cube is not None else mask)
+                if frac is not None:
+                    info['Masked areal fraction'] = {
+                        'value': frac, 'figure': 'masked_areal_fraction',
+                        'label': 'masked areal fraction'}
             elif role == 'pb':
-                if np.any(np.isfinite(data)) and np.nanmin(data) > 0:
+                pbcorr = max_pbcorr(data)
+                if pbcorr is not None:
                     info['Max pbcorr'] = {
-                        'value': float(1.0 / np.nanmin(data)),
-                        'figure': 'max_pbcorr', 'label': 'maximum pbcorr'}
+                        'value': pbcorr, 'figure': 'max_pbcorr', 'label': 'maximum pbcorr'}
     if velocity is not None and np.isfinite(velocity):
         info['_velocity_kms'] = float(velocity)
     return (info)
 
 
 def _channel_diagnostics(stage, k, c1p, n1p, m1p, r1p, pbp, cstr):
+    """m1p None without a mask, r1p None without a residual (#39)."""
     velocity = float(cstr['vchans'][k])
     if stage == 'imaging':
-        return (get_imaging_channel_diagnostics(c1p, r1p, m1p.astype(float), pbp, n1p,
-                                                velocity=velocity))
+        return (get_imaging_channel_diagnostics(
+            c1p, r1p, m1p.astype(float) if m1p is not None else None, pbp, n1p,
+            velocity=velocity))
     return (get_postprocess_channel_diagnostics(
         postprocess_panels(c1p, n1p, m1p, pbp, cstr['c1_bunit']), velocity=velocity))
+
+
+def _channel_label(k, velocity):
+    """'channel <k+1> (index k), <v> km/s' for the panel figures (#39)."""
+    text = 'channel %d (index %d)' % (k + 1, k)
+    if velocity is not None and np.isfinite(velocity):
+        text += ', %.2f km/s' % velocity
+    return (text)
 
 
 ##############################################################
@@ -258,10 +322,13 @@ def _cmap(name, bad):
     return (cmap)
 
 
-def _draw_panel(fig, grid, col, title, data, cmapname, has_hist, wcs, first, last):
+def _draw_panel(fig, grid, col, title, data, cmapname, has_hist, wcs, first, last,
+                shape=(2, 2)):
     """
     One panel of the original's layout: image with WCS axes (rows 4-11),
     horizontal colour bar (row 3), histogram (rows 0-2) if has_hist.
+    data None: an N/A panel, a NaN plane of the given shape (that of
+    the other panels, so the WCS axes have the same range).
     Returns (image or None, colour bar or None, histogram range or None).
     """
     import matplotlib.pyplot as plt
@@ -282,7 +349,7 @@ def _draw_panel(fig, grid, col, title, data, cmapname, has_hist, wcs, first, las
             ax.text(0.5, 0.5, 'N/A', ha='center', va='center', transform=ax.transAxes,
                     fontsize=10, color='w')
     else:
-        ax.imshow(np.full((2, 2), np.nan), origin='lower', cmap=cmap, aspect='equal')
+        ax.imshow(np.full(shape, np.nan), origin='lower', cmap=cmap, aspect='equal')
         ax.text(0.5, 0.5, 'N/A', ha='center', va='center', transform=ax.transAxes,
                 fontsize=10, color='w')
     if first:
@@ -304,16 +371,20 @@ def _draw_panel(fig, grid, col, title, data, cmapname, has_hist, wcs, first, las
     return (im_out, cb_out, hist_range)
 
 
-def _draw_imaging(image, residual, mask, pb, header, pngfile):
+def _draw_imaging(image, residual, mask, pb, header, pngfile, label=None):
     """The 5-panel figure of plot_imaging_cube_and_mask. Returns the
-    colour ranges and histogram ranges drawn, by panel."""
+    colour ranges and histogram ranges drawn, by panel. Fixed (#39):
+    residual None or mask None give N/A panels (the original: NaN
+    residual, all-False mask); the residual panels take a symmetric
+    range of the residual (the original: the image range); label (the
+    channel) is written in the figure."""
     import matplotlib.pyplot as plt
     from astropy.wcs import WCS
 
-    if residual is None:
-        residual = np.full(np.shape(image), np.nan)
-    residual_in_mask = np.copy(residual)
-    residual_in_mask[~mask.astype(bool)] = np.nan
+    residual_in_mask = None
+    if residual is not None and mask is not None:
+        residual_in_mask = np.copy(residual)
+        residual_in_mask[~mask.astype(bool)] = np.nan
 
     wcs = WCS(header, naxis=2)
     bunit = str(header.get('BUNIT', '')).strip()
@@ -326,28 +397,30 @@ def _draw_imaging(image, residual, mask, pb, header, pngfile):
             (2, 'residual', r'residual [%s]' % bunit, residual, 'viridis', True),
             (4, 'residual_in_mask', r'residual in mask [%s]' % bunit, residual_in_mask,
              'viridis', True),
-            (6, 'mask', r'mask', mask.astype(int), 'hot', False),
+            (6, 'mask', r'mask', mask.astype(int) if mask is not None else None, 'hot',
+             False),
             (8, 'pb', r'pb', pb, 'hot', False),
         ]
         images, colorbars, hranges = {}, {}, {}
         for col, key, title, data, cmapname, has_hist in panels:
             im, cb, hr = _draw_panel(fig, (12, 10), col, title, data, cmapname, has_hist, wcs,
-                                     first=(col == 0), last=(col == 8))
+                                     first=(col == 0), last=(col == 8),
+                                     shape=np.shape(image))
             if im is not None:
                 images[col] = im
                 colorbars[col] = cb
                 cb.ax.tick_params(labelsize='x-small')
             hranges[key] = hr
-        # Panels 2 and 3 take the colour range of panel 1 (bug kept, #39)
-        if 0 in images:
-            clim = images[0].get_clim()
+        # Panels 2 and 3: symmetric range of the residual (#39; the
+        # original takes the range of panel 1, the image)
+        rlim = _symmetric_limit(residual)
+        if rlim is not None:
             for col in (2, 4):
                 if col in images:
-                    images[col].set_clim(clim)
-        if 6 in images:
-            images[6].set_clim([0, 1])
-            colorbars[6].ax.xaxis.set_ticks([0, 1])
-            colorbars[6].ax.xaxis.set_ticklabels(['0', '1'])
+                    images[col].set_clim([-rlim, rlim])
+        _mask_clim(images, colorbars, 6)
+        if label:
+            fig.text(0.01, 0.01, label, ha='left', va='bottom', fontsize='small')
         clims = {}
         for col, key, _, _, _, _ in panels:
             clims[key] = images[col].get_clim() if col in images else (np.nan, np.nan)
@@ -357,8 +430,31 @@ def _draw_imaging(image, residual, mask, pb, header, pngfile):
     return (clims, hranges)
 
 
-def _draw_postprocess(cube_panels, header, pngfile):
-    """The panel figure of plot_postprocess_cubes."""
+def _symmetric_limit(data):
+    """max |finite value|, None if there is none or it is 0."""
+    if data is None:
+        return (None)
+    data = np.asarray(data)
+    fin = np.isfinite(data)
+    if not fin.any():
+        return (None)
+    lim = float(np.max(np.abs(data[fin])))
+    return (lim if lim > 0 else None)
+
+
+def _mask_clim(images, colorbars, col):
+    """Mask panel on 0-1 with ticks 0 and 1, as #34 of the original."""
+    if col in images:
+        images[col].set_clim([0, 1])
+        colorbars[col].ax.xaxis.set_ticks([0, 1])
+        colorbars[col].ax.xaxis.set_ticklabels(['0', '1'])
+
+
+def _draw_postprocess(cube_panels, header, pngfile, label=None):
+    """The panel figure of plot_postprocess_cubes. Fixed (#39): the
+    mask panel on 0-1 (as the imaging panels; the original leaves the
+    automatic range), N/A without a mask; label (the channel) written
+    in the figure."""
     import matplotlib.pyplot as plt
     from astropy.wcs import WCS
 
@@ -372,9 +468,14 @@ def _draw_postprocess(cube_panels, header, pngfile):
         for i, p in enumerate(cube_panels):
             im, cb, hr = _draw_panel(fig, (12, 2 * n), i * 2, p['title'], p['data'],
                                      p.get('cmap', 'viridis'), p.get('hist', False), wcs,
-                                     first=(i == 0), last=(i == n - 1))
+                                     first=(i == 0), last=(i == n - 1),
+                                     shape=np.shape(cube_panels[0]['data']))
+            if p['role'] == 'mask' and im is not None:
+                _mask_clim({0: im}, {0: cb}, 0)
             clims[p['role']] = im.get_clim() if im is not None else (np.nan, np.nan)
             hranges[p['role']] = hr
+        if label:
+            fig.text(0.01, 0.01, label, ha='left', va='bottom', fontsize='small')
         fig.savefig(pngfile, transparent=True, dpi=PANEL_DPI)
     finally:
         plt.close(fig)
@@ -398,6 +499,7 @@ def _diagnostics_table(diags, extra_rows=None):
                 meta[qname] = {'figure': q.get('figure'), 'label': q.get('label', qname)}
     table = Table()
     table['chan_index'] = np.arange(len(diags))
+    table['channel'] = np.arange(len(diags)) + 1
     table['velocity_kms'] = [info.get('_velocity_kms', np.nan) for info in diags]
     for qname in names:
         vals = [info[qname]['value'] if qname in info else np.nan for info in diags]
@@ -451,14 +553,18 @@ def plot_channel_panels(
     plot_imaging_cube_and_mask, #34), else
     Plot_postprocess_cubes_at_channel_<k> (cube, noise, mask, pb; port
     of plot_postprocess_cubes with the panels of the original's driver,
-    #35). k is the 0-based channel index. Daizhong Liu,
-    diagnostics/channel_panels.py.
+    #35). k is the 0-based channel index (file names as the original);
+    the figure says 'channel <k+1> (index k), <v> km/s' (#39). Daizhong
+    Liu, diagnostics/channel_panels.py.
 
     The PNGs are written in the directory outfile_root, the ECSV
     outfile_root.ecsv has one row per channel: the diagnostics (see
     get_imaging_channel_diagnostics, get_postprocess_channel_diagnostics),
     the PNG name, and the colour and histogram ranges drawn. The
     diagnostics are kept in cube_show for the step plots (#36).
+    A channel whose figure fails is logged and skipped, the other
+    channels, the table and the diagnostics are still made, then the
+    check fails (RuntimeError) naming the channels (#39).
 
     Args: see utilsQACubeShowPlots.plot_cube_show_datahisto (no zoom).
 
@@ -507,24 +613,35 @@ def plot_channel_panels(
         extra[key + '_hist_max'] = []
 
     has_r1 = bool(cs.residual_file)
+    has_mask = bool(cstr['m1_file'])
+    failed = []
     with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
         for k, c1p, n1p, m1p, r1p, pbp, header in cs.channel_planes(with_pb=True):
             if not has_r1:
                 r1p = None
+            if not has_mask:
+                m1p = None
             info = _channel_diagnostics(stage, k, c1p, n1p, m1p, r1p, pbp, cstr)
             diags.append(info)
             fname = PANEL_PREFIX[stage] + '%d.png' % k
             extra['png_file'].append(fname)
             pngfile = os.path.join(png_dir, fname)
+            label = _channel_label(k, info.get('_velocity_kms'))
+            clims, hranges = {}, {}
             # An incomplete set (or a missing ECSV) is remade whole, so
             # every row of the ECSV gets the ranges drawn (PR #68 review)
-            if stage == 'imaging':
-                clims, hranges = _draw_imaging(c1p, r1p, m1p.astype(float), pbp, header,
-                                               pngfile)
-            else:
-                clims, hranges = _draw_postprocess(
-                    postprocess_panels(c1p, n1p, m1p, pbp, cstr['c1_bunit']), header,
-                    pngfile)
+            try:
+                if stage == 'imaging':
+                    clims, hranges = _draw_imaging(
+                        c1p, r1p, m1p.astype(float) if m1p is not None else None, pbp,
+                        header, pngfile, label=label)
+                else:
+                    clims, hranges = _draw_postprocess(
+                        postprocess_panels(c1p, n1p, m1p, pbp, cstr['c1_bunit']), header,
+                        pngfile, label=label)
+            except Exception as e:
+                logger.exception("Panel figure of channel index %d failed: %s" % (k, e))
+                failed.append(k)
             for key in keys:
                 lo, hi = clims.get(key, (np.nan, np.nan))
                 extra[key + '_vmin'].append(float(lo))
@@ -539,11 +656,16 @@ def plot_channel_panels(
     table = _diagnostics_table(diags, extra)
     table.meta.update({'stage': stage, 'infile': cs.cube_file, 'bunit': cstr['c1_bunit'],
                        'plot': PANEL_CHECKS[stage], 'png_dir': png_dir,
+                       'has_mask': has_mask, 'has_residual': has_r1,
+                       'failed_chan_index': failed,
                        'noise_file': cs.noise_file, 'mask_file': cs.mask_file,
                        'residual_file': cs.residual_file, 'pb_file': cs.pb_file,
                        'note': 'one row per channel; quantity columns carry figure and '
                                'label (step plots); masked: no such key in the original'})
     table.write(table_file, format='ascii.ecsv', overwrite=True)
+    if failed:
+        raise RuntimeError("panel figures failed for channel indices %s (table and "
+                           "other channels written)" % failed)
     return (table_file)
 
 
@@ -563,12 +685,39 @@ def get_channel_diagnostics(cube_show, stage):
         return (cached['diagnostics'])
     cstr = cube_show.stats()
     has_r1 = bool(cube_show.residual_file)
+    has_mask = bool(cstr['m1_file'])
     diags = []
     for k, c1p, n1p, m1p, r1p, pbp, _ in cube_show.channel_planes(with_pb=True):
-        diags.append(_channel_diagnostics(stage, k, c1p, n1p, m1p,
+        diags.append(_channel_diagnostics(stage, k, c1p, n1p, m1p if has_mask else None,
                                           r1p if has_r1 else None, pbp, cstr))
     cube_show.channel_diagnostics = {'stage': stage, 'diagnostics': diags}
     return (diags)
+
+
+# Units of the step plots (#39): the fluxes are sums of pixel values
+
+DIAGNOSTIC_UNITS = {'total_flux_per_channel': '{bunit} x pixel',
+                    'total_residual_per_channel': '{bunit} x pixel',
+                    'rms_noise_per_channel': '{bunit}',
+                    'masked_areal_fraction': 'fraction of the field of view',
+                    'max_pbcorr': ''}
+
+
+def _velocity_axis(ax, velocities):
+    """Velocity on the top axis, linear between the first and last
+    channel (as rms_per_channel)."""
+    n = len(velocities)
+    if n < 2 or not (np.isfinite(velocities[0]) and np.isfinite(velocities[-1])) \
+            or velocities[-1] == velocities[0]:
+        return
+    v0, v1 = float(velocities[0]), float(velocities[-1])
+    try:
+        secx = ax.secondary_xaxis(
+            'top', functions=(lambda c: v0 + (c - 1) * (v1 - v0) / (n - 1),
+                              lambda v: 1 + (v - v0) * (n - 1) / (v1 - v0)))
+        secx.set_xlabel('Velocity [km/s]')
+    except Exception:
+        pass
 
 
 def plot_diagnostic_info_versus_channel(
@@ -585,18 +734,23 @@ def plot_diagnostic_info_versus_channel(
 ):
     """
     Step plot of the per-channel diagnostic quantities of one group
-    (figure_name, e.g. 'total_flux_per_channel') against the 0-based
-    channel index, one line per quantity with the line styles cycling
-    '-', '--', '-.', ':' and the legend outside on the right
+    (figure_name, e.g. 'total_flux_per_channel') against the channel,
+    one line per quantity with the line styles cycling '-', '--', '-.',
+    ':' and the legend outside on the right
     (Plot_diagnostic_info_<figure_name>.png). Port of
     plot_diagnostic_info_versus_channel (Daizhong Liu,
     diagnostics/channel_panels.py), issue #36, one check per figure.
     Made if any channel has a quantity of the group, as in the
-    original. Bugs kept (#39): the residual figure also without a
-    residual cube (zeros); the mask curves are zeros without a mask;
-    no unit on the y axis; 0-based channels.
+    original.
 
-    The ECSV has chan_index and one column per quantity drawn.
+    Fixed (#39): no residual figure without a residual cube and no
+    mask curves without a mask (the diagnostics leave them out; the
+    original drew zeros); the x axis is the 1-based channel number as
+    in the cube_show figures (the original: 0-based index), with the
+    velocity on top; the y label has the unit (see DIAGNOSTIC_UNITS).
+
+    The ECSV has chan_index, channel, velocity_kms and one column per
+    quantity drawn.
 
     Args:
         figure_name (str): The group (see DIAGNOSTIC_FIGURES).
@@ -637,20 +791,34 @@ def plot_diagnostic_info_versus_channel(
     import matplotlib
     from astropy.table import Table
 
-    channels = list(range(len(diags)))
+    nchan = len(diags)
+    channels = np.arange(nchan) + 1
+    velocities = np.array([info.get('_velocity_kms', np.nan) for info in diags], dtype=float)
     output_title = figure_name.replace('_', ' ').capitalize()
+    unit = DIAGNOSTIC_UNITS.get(figure_name, '')
+    bunit = ''
+    try:
+        bunit = str(cs.stats()['c1_bunit']).strip()
+    except Exception:
+        pass
+    unit = unit.format(bunit=bunit or '?')
+    ylabel = output_title + (' [%s]' % unit if unit else '')
     table = Table()
-    table['chan_index'] = channels
+    table['chan_index'] = np.arange(nchan)
+    table['channel'] = channels
+    table['velocity_kms'] = velocities
     styles = []
     with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
         import matplotlib.pyplot as plt
         fig = plt.figure(figsize=(12.0, 3.6))
-        fig.subplots_adjust(left=0.13, right=0.79, bottom=0.12, top=0.98,
+        fig.subplots_adjust(left=0.13, right=0.79, bottom=0.14, top=0.82,
                             wspace=0.25, hspace=0.00)
         ax = fig.add_subplot(1, 1, 1)
-        ax.set_xlabel('Channel ID')
-        ax.set_ylabel(output_title)
+        ax.set_xlabel('Channel number')
+        ax.set_ylabel(ylabel)
         ax.tick_params(labelsize=12)
+        ax.set_xlim([0.5, nchan + 0.5])
+        _velocity_axis(ax, velocities)
         cycler = itertools.cycle(['-', '--', '-.', ':'])
         for qname, qlabel, qfig in zip(names, labels, figures):
             if qfig != figure_name:
@@ -670,7 +838,7 @@ def plot_diagnostic_info_versus_channel(
         ax.legend(loc='lower left', bbox_to_anchor=[1.0, 0.0, 1.0, 1.0])
         table.meta.update({'stage': _stage_of(stage), 'infile': cs.cube_file,
                            'plot': 'Plot_diagnostic_info_' + figure_name,
-                           'ylabel': output_title, 'linestyles': styles})
+                           'ylabel': ylabel, 'linestyles': styles})
         try:
             ok = utilsQA.save_qa_plot(fig=fig, outfile_root=outfile_root, table=table,
                                       dpi=STEP_DPI, bbox_inches=None, transparent=True)
