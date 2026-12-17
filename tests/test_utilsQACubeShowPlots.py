@@ -3,7 +3,11 @@
 The histograms are compared with the original's computation on full
 arrays (diagnostics/cube_show_plots.py: plot_data_histograms,
 plot_residuals_histogram, plot_noise_cube_histogram,
-plot_avnoise_histogram).
+plot_avnoise_histogram), with the fixes of issue #37: the IDL inner
+quarter (last row and column included), bins from the number of
+finite values, and the data cube outside the mask as the green
+residshisto curve. The expected values use explicit slices and
+counts, not the functions under test.
 """
 
 import os
@@ -38,6 +42,19 @@ def _rebuild(table, col):
     return full
 
 
+def _idl_quarter(arr):
+    """IDL hextract of the inner quarter, x0 = nx/4 .. x1 = 3*x0 inclusive,
+    on the last two axes."""
+    ny, nx = arr.shape[-2:]
+    x0, y0 = nx // 4, ny // 4
+    return arr[..., y0:3 * y0 + 1, x0:3 * x0 + 1]
+
+
+def _nbins(values, per_bin):
+    """max(round(N / per_bin), 10), N the number of finite values (#37)."""
+    return int(max(round(np.isfinite(values).sum() / per_bin), 10))
+
+
 def _data(files):
     c1 = fits.getdata(files["cube_file"]).astype(np.float32)
     m1 = fits.getdata(files["mask_file"]) > 0.5
@@ -69,10 +86,10 @@ def test_datahisto_matches_original(cube_show, zoom):
     assert Image.open(png).size == (1000, 1000)
 
     c1, n1, m1, r1 = _data(files)
-    nbins = int(max(round(c1.size / 1.e3), 10))
+    nbins = _nbins(c1, 1.e3)
     vrange = (float(np.nanmin(c1)), float(np.nanmax(c1)))
     hh, edges = _full_hist(c1, nbins, vrange)
-    hhq, _ = _full_hist(c1[qacs.inner_quarter_slices(c1.shape)], nbins, vrange)
+    hhq, _ = _full_hist(_idl_quarter(c1), nbins, vrange)
 
     t = Table.read(root + ".ecsv")
     assert t.meta["nbins"] == nbins
@@ -103,16 +120,20 @@ def test_residshisto_matches_original(cube_show):
                                      stage="imaging", cube_show=cs)
 
     c1, n1, m1, r1 = _data(files)
-    nbins = int(max(round(r1.size / 1.e3), 10))
+    nbins = _nbins(r1, 1.e3)
     vrange = (float(np.nanmin(r1)), float(np.nanmax(r1)))
     hh, _ = _full_hist(r1, nbins, vrange)
-    hhq, _ = _full_hist(r1[qacs.inner_quarter_slices(r1.shape)], nbins, vrange)
-    hhc, _ = _full_hist(r1[~m1 & np.isfinite(r1)], nbins, vrange)
+    hhq, _ = _full_hist(_idl_quarter(r1), nbins, vrange)
+    # IDL: hhc = histogram(c1[c1nosigidx], min=rzmin, max=rzmax): the data
+    # cube outside the mask, on the residual bins (#37)
+    hhc, _ = _full_hist(c1[~m1], nbins, vrange)
+    assert not np.array_equal(hhc, _full_hist(r1[~m1], nbins, vrange)[0])
 
     t = Table.read(root + ".ecsv")
+    assert t.meta["nbins"] == nbins
     np.testing.assert_array_equal(_rebuild(t, "all"), hh)
     np.testing.assert_array_equal(_rebuild(t, "quarter"), hhq)
-    np.testing.assert_array_equal(_rebuild(t, "outside_mask"), hhc)
+    np.testing.assert_array_equal(_rebuild(t, "signal_free"), hhc)
     xlim = max(abs(qacs.idl_percentile(r1, 99)), abs(qacs.idl_percentile(r1, 1)))
     assert t.meta["xlim"] == xlim
     assert t.meta["ymax"] == 1.2 * max(hh.max() / hh.sum(), hhc.max() / hhc.sum(),
@@ -134,17 +155,16 @@ def test_noise_histograms_match_original(cube_show, which):
     c1, n1, m1, r1 = _data(files)
     if which == "noise":
         vals, per_bin = n1, 1.e4
-        quarter = n1[qacs.inner_quarter_slices(n1.shape)]
+        quarter = _idl_quarter(n1)
     else:
         with np.errstate(all="ignore"):
             import warnings
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 vals = np.nanmean(n1, axis=0)
-        ny, nx = vals.shape
-        quarter = vals[ny // 4:3 * (ny // 4), nx // 4:3 * (nx // 4)]
+        quarter = _idl_quarter(vals)
         per_bin = 1.e3
-    nbins = int(max(round(vals.size / per_bin), 10))
+    nbins = _nbins(vals, per_bin)
     vrange = (float(np.nanmin(vals)), float(np.nanmax(vals)))
     hh, _ = _full_hist(vals, nbins, vrange)
     hhq, _ = _full_hist(quarter, nbins, vrange)
@@ -247,9 +267,94 @@ def test_empty_quarter_does_not_fail(tmp_path):
     from phangsPipeline import utilsQACubeShowPlots as qacsp
 
     data = np.random.default_rng(2).normal(size=(4, 20, 24)).astype(np.float32)
-    data[:, 5:15, 6:18] = np.nan
+    data[:, 5:16, 6:19] = np.nan
     cube = _write(tmp_path / "c.fits", data, _header(4, 20, 24))
     root = str(tmp_path / "datahisto")
     assert qacsp.plot_cube_show_datahisto(infile=cube, outfile_root=root, stage="imaging")
     t = Table.read(root + ".ecsv")
     assert t["count_quarter"].sum() == 0 and np.isfinite(t.meta["ymax"])
+
+
+def test_nbins_count_finite_values_only(tmp_path):
+    """The number of bins counts the finite values, not the NaN pixels
+    (#37; the original and IDL n_elements count them all)."""
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    nchan, ny, nx = 10, 60, 60
+    rng = np.random.default_rng(5)
+    data = rng.normal(size=(nchan, ny, nx)).astype(np.float32)
+    data[:, :, 6:] = np.nan                 # 90 % NaN, like a padded cube
+    noise = np.abs(rng.normal(1.0, 0.1, (nchan, ny, nx))).astype(np.float32)
+    noise[:, :30, :] = np.nan
+    resid = rng.normal(size=(nchan, ny, nx)).astype(np.float32)
+    resid[:, 40:, :] = np.nan
+    hdr = _header(nchan, ny, nx)
+    cube = _write(tmp_path / "c.fits", data, hdr)
+    nfile = _write(tmp_path / "n.fits", noise, hdr)
+    rfile = _write(tmp_path / "r.fits", resid, hdr)
+    cs = qacsp.CubeShowData(cube_file=cube, noise_file=nfile, residual_file=rfile,
+                            max_samples=None)
+    hists = cs.histograms()
+    assert hists["data"]["nbins"] == 10            # round(3600 / 1e3) -> 10; with NaN: 36
+    assert hists["resid"]["nbins"] == round(24000 / 1e3)   # 24; with NaN: 36
+    assert hists["noise"]["nbins"] == 10           # round(18000 / 1e4) = 2 -> 10
+    assert hists["avnoise"]["nbins"] == 10         # 1800 finite map pixels -> 10; with NaN: 10
+    # Sums of the counts are the finite values
+    assert hists["data"]["counts"]["all"].sum() == 3600
+    assert hists["resid"]["counts"]["all"].sum() == 24000
+
+
+def test_labels_and_legend(cube_show, monkeypatch):
+    """y labels 'Fraction of pixels'; residshisto legend colours match the
+    curves (black all, blue quarter, green signal-free); the noise plots
+    use the noise unit (#37)."""
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    cs, files, tmp_path = cube_show
+    seen = {}
+    orig = qacsp._draw_histogram
+
+    def spy(hist, curves, xr, yr, bunit, ylabel, text, text_kw, legend=None):
+        seen[len(seen)] = dict(curves=curves, bunit=bunit, ylabel=ylabel, legend=legend)
+        return orig(hist, curves, xr, yr, bunit, ylabel, text, text_kw, legend=legend)
+
+    monkeypatch.setattr(qacsp, "_draw_histogram", spy)
+    for name in ["datahisto", "residshisto", "noisehisto", "avnoisehisto"]:
+        getattr(qacsp, "plot_cube_show_" + name)(
+            infile=files["cube_file"], outfile_root=str(tmp_path / name), stage="imaging",
+            cube_show=cs)
+    assert [v["ylabel"] for v in seen.values()] == ["Fraction of pixels"] * 4
+    resid = seen[1]
+    colours = {name: colour for name, colour, _ in resid["curves"]}
+    assert colours == {"all": "black", "quarter": "blue", "signal_free": "green"}
+    assert resid["legend"] == [("Residuals", "black"), ("Residuals Q", "blue"),
+                               ("Signal-free Cube", "green")]
+    assert seen[2]["bunit"] == seen[3]["bunit"] == cs.stats()["n1_bunit"] == "K"
+
+
+def test_noise_plots_labelled_with_noise_unit(tmp_path, monkeypatch):
+    """An unconvertible noise cube: the noise plots are labelled with the
+    noise unit, not the data unit (#37)."""
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path, residual=False)
+    data = fits.getdata(files["cube_file"])
+    cube = _write(tmp_path / "jy.fits", data, _header(8, 20, 24, bunit="Jy/beam", beam=False))
+    cs = qacsp.CubeShowData(cube_file=cube, noise_file=files["noise_file"], max_samples=None)
+    labels = []
+    orig = qacsp._draw_histogram
+
+    def spy(hist, curves, xr, yr, bunit, *a, **kw):
+        labels.append(bunit)
+        return orig(hist, curves, xr, yr, bunit, *a, **kw)
+
+    monkeypatch.setattr(qacsp, "_draw_histogram", spy)
+    root = str(tmp_path / "noisehisto")
+    qacsp.plot_cube_show_noisehisto(infile=cube, outfile_root=root, stage="imaging",
+                                    cube_show=cs)
+    qacsp.plot_cube_show_datahisto(infile=cube, outfile_root=str(tmp_path / "d"),
+                                   stage="imaging", cube_show=cs)
+    assert labels == ["K", "Jy/beam"]
+    t = Table.read(root + ".ecsv")
+    assert t.meta["noise_bunit"] == "K" and t.meta["bunit"] == "Jy/beam"
+    assert any("own unit" in n for n in t.meta["notes"])
