@@ -1019,10 +1019,11 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         {cube name}_noise.fits in the derived directories).
         Postprocess: the pb next to the cube, and the imaging cube of
         the same config (the original's parent imaging cube,
-        find_parent_imaging_cube); no mask for the spectra, which the
-        original never finds for this stage (see
-        utilsQACubeReport.plot_spectra). Missing files are passed as
-        '' and left out, as in the original.
+        find_parent_imaging_cube); for the spectra the derived strict
+        mask, else the broad mask, on the grid of the postprocessed
+        cube, as for cube_show (issue #63: the original never finds a
+        mask for this stage). Missing files are passed as '' and left
+        out, as in the original.
         """
 
         def _existing(fname):
@@ -1047,7 +1048,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         imaging_dir = self._kh.get_imaging_dir_for_target(target=target, changeto=False)
         if imaging_dir is not None:
             imaging_cube = os.path.abspath(imaging_dir) + '/' + fname_dict['imaging_cube']
+        mask_file = ''
+        derived_dir = self._kh.get_derived_dir_for_target(target=target, changeto=False)
+        if derived_dir is not None:
+            derived_dir = os.path.abspath(derived_dir) + '/'
+            mask_file = _existing(derived_dir + fname_dict['derived_strictmask']) or \
+                _existing(derived_dir + fname_dict['derived_broadmask'])
         return ({
+            'spectra': {'mask_file': mask_file},
             'quality_metrics': {'pb_file': _existing(associated_files.get('pb')),
                                 'imaging_file': _existing(imaging_cube)},
         })
@@ -1173,7 +1181,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             associated_files=associated_files)
         check_kwargs['summary'] = {'associated_files': associated_files}
         check_kwargs.update(self._check_kwargs_or_error(
-            self._cube_report_check_kwargs, ['quality_metrics'],
+            self._cube_report_check_kwargs, ['spectra', 'quality_metrics'],
             stage=stage, target=target, fname_dict=fname_dict,
             associated_files=associated_files))
 
