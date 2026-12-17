@@ -81,7 +81,6 @@ from . import utilsQACubeShow
 from . import utilsQACubeShowPlots
 from . import utilsQAMapPlots
 from . import utilsQAMS
-from .check_imports import is_casa_installed
 
 logger = logging.getLogger(__name__)
 
@@ -1174,7 +1173,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         logger.info("Input file: " + infile)
 
-        if not is_casa_installed() and utilsQAMS.table_factory is None:
+        if not utilsQAMS._check_casatools():
             return (_skip('casatools not available (the MS checks need CASA)'))
 
         # Output directory

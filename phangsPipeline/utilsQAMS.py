@@ -29,8 +29,10 @@ The values and plots are those of the original, bugs included (QA_PLAN
   results (including the three-point uv coverage, bug 1 of #53) are
   those the original gives.
 - casatools is imported only when an MS is read, so this module
-  imports without CASA; the QA handler skips the MS checks when CASA
-  is not installed.
+  imports without CASA; the QA handler skips the MS checks when
+  casatools is not installed. Only casatools is needed (e.g. installed
+  by pip), not the rest of CASA, so it is imported directly, not
+  through casaStuff.
 - The MS comes from the ms_key (KeyHandler), not from a search of the
   directories, as in the original's looper (core/looper.py
   _find_ms_files: the input MS listed in the ms_key).
@@ -84,8 +86,11 @@ class CasacoreOrderTable(object):
     def __init__(self, path, tb=None):
         # tb: a casatools.table tool (the tests give a fake one)
         if tb is None:
-            from . import casaStuff
-            tb = casaStuff.table()
+            # casatools itself, not casaStuff, which needs the whole
+            # CASA installation (casashell, casatasks, casaplotms):
+            # the MS checks only need casatools, e.g. installed by pip
+            import casatools
+            tb = casatools.table()
         self._tb = tb
         self._tb.open(path, nomodify=True)
 
@@ -108,7 +113,10 @@ class CasacoreOrderTable(object):
 
 
 def _check_casatools():
-    """True if casatools can be imported (or a test table_factory is set)."""
+    """
+    True if casatools can be imported (or a test table_factory is
+    set). Only casatools is needed, not the rest of CASA.
+    """
     if table_factory is not None:
         return (True)
     try:

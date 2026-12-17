@@ -107,9 +107,9 @@ statistics (``ms_info.ecsv``: spectral windows, fields, antennas, baselines,
 observations, uv distances) and four plots, the uv coverage, the field
 coverage, the spectral window coverage and the baseline distribution, in
 ``ms/{target}_{project}_{array_tag}_{obsnum}/``. These checks read the MS
-with casatools; without CASA they are recorded as skipped. As for the other
-plots, they follow the original package, including its known bugs (issue
-#58).
+with casatools (only casatools is needed, not the rest of CASA); without
+it they are recorded as skipped. As for the other plots, they follow the
+original package, including its known bugs (issue #58).
 
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With

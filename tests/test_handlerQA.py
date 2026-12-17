@@ -1,6 +1,7 @@
 import importlib.util
 import logging
 import os
+import sys
 
 import numpy as np
 import pytest
@@ -1046,12 +1047,13 @@ def test_loop_qa_ms(key_handler, tmp_path, monkeypatch):
 def test_loop_qa_ms_without_casa(key_handler, tmp_path, monkeypatch):
     """Without CASA the MS checks are recorded as skipped, with the reason."""
 
-    from phangsPipeline import handlerQA, utilsQAMS
+    from phangsPipeline import utilsQAMS
 
     fakes_path = _write_test_ms(key_handler, tmp_path, monkeypatch)
     assert os.path.isdir(fakes_path)
     monkeypatch.setattr(utilsQAMS, "table_factory", None)
-    monkeypatch.setattr(handlerQA, "is_casa_installed", lambda: False)
+    # Only casatools is needed, not the rest of CASA
+    monkeypatch.setitem(sys.modules, "casatools", None)
 
     results = _qa_handler(key_handler).loop_qa(do_ms=True)
 
