@@ -206,8 +206,8 @@ def test_loop_qa_found_input(key_handler):
         ("cube_statistics", "done"), ("beam_info", "skipped"), ("channel_maps", "done"),
         ("datahisto", "done"), ("datahisto_zoom", "done"), ("residshisto", "skipped"),
         ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
-        ("c1_stats_per_channel", "done"), ("c1_stats_per_channel_zoom", "done"), ("c1_stats_per_channel_mask", "done"),
-        ("c1_stats_per_channel_zoom_mask", "done"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
+        ("c1_stats_per_channel", "done"), ("c1_stats_per_channel_zoom", "done"), ("c1_stats_per_channel_mask", "skipped"),
+        ("c1_stats_per_channel_zoom_mask", "skipped"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
         ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
         ("c1mom0", "done"), ("c1mom0_sat", "done"), ("cube_show_channel_maps", "done"),
         ("imaging_cube_and_mask", "done"),
@@ -271,14 +271,14 @@ def test_loop_qa_existing_output_skipped(key_handler):
         ("Plot_diagnostic_info_max_pbcorr", "skipped"),
         ("channel_images", "skipped"), ("spectra", "skipped"), ("quality_metrics", "skipped"),
         ("summary", "skipped")]
-    for i in [1, 3, 4, 5, 9, 10, 11, 12, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30]:
+    for i in [1, 3, 4, 5, 9, 10, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30]:
         assert results[i]["reason"].startswith("output exists")
 
     # The default remakes them
     results = qa_handler.loop_qa(do_imaging=True)
     assert [r["status"] for r in results] == [
         "failed", "done", "skipped", "done", "done", "done", "skipped", "skipped", "skipped",
-        "done", "done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped",
+        "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped",
         "done", "done", "done", "done", "done", "done", "done", "done", "skipped",
         "done", "done", "done", "done"]
 
@@ -301,8 +301,8 @@ def test_loop_qa_failed_save_recorded_as_failed(key_handler, monkeypatch):
         ("cube_statistics", "failed"), ("beam_info", "skipped"), ("channel_maps", "failed"),
         ("datahisto", "failed"), ("datahisto_zoom", "failed"), ("residshisto", "skipped"),
         ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
-        ("c1_stats_per_channel", "failed"), ("c1_stats_per_channel_zoom", "failed"), ("c1_stats_per_channel_mask", "failed"),
-        ("c1_stats_per_channel_zoom_mask", "failed"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
+        ("c1_stats_per_channel", "failed"), ("c1_stats_per_channel_zoom", "failed"), ("c1_stats_per_channel_mask", "skipped"),
+        ("c1_stats_per_channel_zoom_mask", "skipped"), ("r1_stats_per_channel", "skipped"), ("r1_stats_per_channel_mask", "skipped"),
         ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"), ("rms_per_channel", "skipped"),
         ("c1mom0", "failed"), ("c1mom0_sat", "failed"), ("cube_show_channel_maps", "done"),
         ("imaging_cube_and_mask", "done"),
@@ -329,8 +329,8 @@ def test_loop_qa_unreadable_input(key_handler):
         ("cube_statistics", "failed"), ("beam_info", "failed"), ("channel_maps", "failed"),
         ("datahisto", "failed"), ("datahisto_zoom", "failed"),
         ("noisehisto", "skipped"), ("avnoisehisto", "skipped"),
-        ("c1_stats_per_channel", "failed"), ("c1_stats_per_channel_zoom", "failed"), ("c1_stats_per_channel_mask", "failed"),
-        ("c1_stats_per_channel_zoom_mask", "failed"), ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"),
+        ("c1_stats_per_channel", "failed"), ("c1_stats_per_channel_zoom", "failed"), ("c1_stats_per_channel_mask", "skipped"),
+        ("c1_stats_per_channel_zoom_mask", "skipped"), ("n1_stats_per_channel", "skipped"), ("n1_stats_per_channel_mask", "skipped"),
         ("rms_per_channel", "skipped"), ("c1mom0", "failed"), ("c1mom0_sat", "failed"),
         ("cube_show_channel_maps", "failed"), ("postprocess_cubes", "failed"),
         ("Plot_diagnostic_info_total_flux_per_channel", "failed"), ("Plot_diagnostic_info_rms_noise_per_channel", "failed"),

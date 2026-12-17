@@ -266,7 +266,9 @@ def test_density_all_nan_skipped(tmp_path):
                   _header(3, 10, 12))
     cs = qacsp.CubeShowData(cube_file=cube)
     for variant in [v[0] for v in qacs.DENSITY_VARIANTS if v[1] == "c1"]:
-        with pytest.raises(utilsQA.QACheckSkipped, match="no finite value in the data"):
+        # Without a mask the _mask variants are skipped before (#38)
+        reason = "no mask cube" if variant.endswith("_mask") else "no finite value in the data"
+        with pytest.raises(utilsQA.QACheckSkipped, match=reason):
             qacsp.plot_cube_show_density(infile=cube, outfile_root=str(tmp_path / variant),
                                          stage="imaging", cube_show=cs, variant=variant)
 
@@ -380,19 +382,20 @@ def test_density_matches_original(cube_show, variant):
     assert list(t["channel"]) == list(range(x0 + 1, x1 + 2))
     np.testing.assert_array_equal(t["median"], cstr[key + "_chanmed" + ("_m" if mask else "")][x0:x1 + 1])
     assert ("rms" in t.colnames) == (key != "n1")
-    # Peak line: left edge of the densest bin
-    yloc = yr[0] + np.arange(1000) * ((yr[1] - yr[0]) / 1000.)
+    assert t.meta["vmin"] == 0.0
+    # Peak line: centre of the densest bin (fixed, #38; the original: left edge)
+    yloc = yr[0] + (np.arange(1000) + 0.5) * ((yr[1] - yr[0]) / 1000.)
     for i, row in enumerate(ref):
         if row.sum() > 0:
-            assert t["peak_density"][i] == yloc[np.argmax(row)]
+            assert t["peak_density"][i] == pytest.approx(yloc[np.argmax(row)], rel=1e-12)
         else:
             assert np.isnan(t["peak_density"][i])
 
 
 def test_density_conditions(tmp_path):
     """As plot_all_density_spectra: r1 only with a residual, n1 only with
-    a finite noise value, the _mask variants also without a mask (bug
-    kept, #38)."""
+    a finite noise value; the _mask variants only with a mask (fixed,
+    #38)."""
     from phangsPipeline import utilsQA
     from phangsPipeline import utilsQACubeShowPlots as qacsp
 
@@ -407,13 +410,21 @@ def test_density_conditions(tmp_path):
     with pytest.raises(utilsQA.QACheckSkipped):
         qacsp.plot_cube_show_rms_per_channel(infile=cube, outfile_root=str(tmp_path / "rms"),
                                              stage="imaging", cube_show=cs)
-    root = str(tmp_path / "c1_stats_per_channel_mask")
-    assert qacsp.plot_cube_show_c1_stats_per_channel_mask(
+    for variant in ["c1_stats_per_channel_mask", "c1_stats_per_channel_zoom_mask"]:
+        with pytest.raises(utilsQA.QACheckSkipped, match="no mask"):
+            getattr(qacsp, "plot_cube_show_" + variant)(
+                infile=cube, outfile_root=str(tmp_path / variant), stage="imaging",
+                cube_show=cs)
+        assert not os.path.exists(str(tmp_path / variant) + ".png")
+    # A mask file that doesn't exist counts as no mask
+    cs2 = qacsp.CubeShowData(cube_file=cube, mask_file=str(tmp_path / "missing.fits"))
+    with pytest.raises(utilsQA.QACheckSkipped, match="no mask"):
+        qacsp.plot_cube_show_c1_stats_per_channel_mask(
+            infile=cube, outfile_root=str(tmp_path / "m2"), stage="imaging", cube_show=cs2)
+    assert "c1_stats_per_channel_mask" not in cs2.density()
+    root = str(tmp_path / "c1_stats_per_channel")
+    assert qacsp.plot_cube_show_c1_stats_per_channel(
         infile=cube, outfile_root=root, stage="imaging", cube_show=cs)
-    t = Table.read(root + ".ecsv")
-    # No mask: all channels, no pixel in the mask, NaN statistics
-    assert len(t) == 8 and np.asarray(t["density"]).sum() == 0
-    assert np.all(np.isnan(t["median"]))
 
 
 def test_rms_per_channel(cube_show):
@@ -428,11 +439,41 @@ def test_rms_per_channel(cube_show):
     c1, n1, m1, r1 = _data(files)
     cstr = cs.stats()
     t = Table.read(root + ".ecsv")
-    assert t.meta["ymin"] == 0.6 * float(np.nanmin(n1))
-    assert t.meta["ymax"] == 1.3 * abs(float(np.nanmax(n1)))
-    for col in ["c1_chanrms", "n1_chanmed", "c1_chanrms_nom", "n1_chanmed_nom"]:
+    cols = ["c1_chanrms", "n1_chanmed", "c1_chanrms_nom", "n1_chanmed_nom"]
+    # Fixed (#38): the range covers all curves and the zero line
+    vals = np.concatenate([np.asarray(cstr[c], dtype=float) for c in cols])
+    vals = vals[np.isfinite(vals)]
+    assert t.meta["ymax"] == pytest.approx(1.1 * vals.max())
+    assert t.meta["ymin"] < 0 <= vals.min()
+    assert t.meta["ymax"] >= vals.max()
+    assert t.meta["has_mask"] and t.meta["curves_drawn"] == cols
+    for col in cols:
         np.testing.assert_array_equal(t[col], cstr[col])
     assert list(t["channel"]) == list(range(1, c1.shape[0] + 1))
+
+
+def test_rms_per_channel_without_mask(tmp_path):
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path, nchan=6, residual=False)
+    files.pop("mask_file")
+    root = str(tmp_path / "rms_per_channel")
+    assert qacsp.plot_cube_show_rms_per_channel(infile=files["cube_file"], outfile_root=root,
+                                                stage="postprocess",
+                                                noise_file=files["noise_file"])
+    t = Table.read(root + ".ecsv")
+    assert not t.meta["has_mask"]
+    assert t.meta["curves_drawn"] == ["c1_chanrms", "n1_chanmed"]
+
+
+def test_rms_per_channel_yrange():
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    lo, hi = qacsp.rms_per_channel_yrange([[1.0, 2.0, np.nan], [10.0]])
+    assert hi == pytest.approx(11.0) and lo == pytest.approx(-0.55)
+    lo, hi = qacsp.rms_per_channel_yrange([[-1.0, 1.0]])
+    assert lo < -1.0 and hi == pytest.approx(1.1)
+    assert qacsp.rms_per_channel_yrange([[np.nan]]) == (0.0, 1.0)
 
 
 @pytest.mark.parametrize("saturated", [False, True])
@@ -450,12 +491,56 @@ def test_c1mom0(cube_show, saturated):
     c1, n1, m1, r1 = _data(files)
     cstr = cs.stats()
     # The original: np.nansum over the channels (all-NaN pixels become 0)
-    mom0 = np.nansum(c1, axis=0) * cstr["c1_chanw"]
+    mom0_orig = np.nansum(c1, axis=0) * cstr["c1_chanw"]
+    np.testing.assert_array_equal(cstr["c1_chansum_map"] * cstr["c1_chanw"], mom0_orig)
+    # Fixed (#38): NaN where no channel is finite, out of the percentile
+    fov = np.any(np.isfinite(c1), axis=0)
+    assert not fov.all()
+    np.testing.assert_array_equal(cstr["c1_anyfinite_map"], fov)
+    mom0 = np.where(fov, mom0_orig, np.nan)
     t = Table.read(root + ".ecsv")
     assert t["vmin"][0] == float(np.nanmin(mom0))
     assert t["vmax"][0] == qacs.idl_percentile(mom0, 30 if saturated else 5)
-    assert t["n_zero"][0] == np.count_nonzero(mom0 == 0) > 0
-    np.testing.assert_array_equal(cstr["c1_chansum_map"] * cstr["c1_chanw"], mom0)
+    assert t["n_finite"][0] == np.count_nonzero(fov)
+    assert t["n_zero"][0] == np.count_nonzero(mom0 == 0)
+    assert t.meta["colorbar_label"].endswith("km/s")
+
+
+def test_c1mom0_unit_without_channel_width(cube_show, monkeypatch):
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    cs, files, tmp_path = cube_show
+    cstr = cs.stats()
+    monkeypatch.setitem(cstr, "c1_chanw", np.nan)
+    root = str(tmp_path / "c1mom0")
+    qacsp.plot_cube_show_c1mom0(infile=files["cube_file"], outfile_root=root,
+                                stage="imaging", cube_show=cs)
+    t = Table.read(root + ".ecsv")
+    assert t.meta["colorbar_label"] == cstr["c1_bunit"] + " x channel"
+    assert "km/s" not in t.meta["colorbar_label"]
+
+
+def test_loadct20_cmap_under():
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    grey = (0.5019607843137255, 0.5019607843137255, 0.5019607843137255, 1.0)
+    orig = qacsp.loadct20_cmap()
+    assert orig(-1.0) == grey and orig(0.0) == grey and orig(np.nan) == grey
+    fixed = qacsp.loadct20_cmap(grey_under=False)
+    assert fixed(np.nan) == grey
+    assert fixed(-1.0) == fixed(0.0) != grey
+    assert orig(0.5) == fixed(0.5)
+
+
+def test_fov_box():
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    m = np.zeros((100, 200), dtype=bool)
+    assert qacsp.fov_box(m) == (0, 100, 0, 200)
+    m[40:60, 50:90] = True
+    assert qacsp.fov_box(m) == (39, 61, 48, 92)
+    m[0, 0] = True
+    assert qacsp.fov_box(m) == (0, 63, 0, 95)
 
 
 def test_channel_maps(cube_show):
@@ -479,10 +564,17 @@ def test_channel_maps(cube_show):
     assert Image.open(os.path.join(root, "c1_chan001.png")).size == (536, 536)
 
     # Colour ranges: 15th to 99.5th percentile of the whole cube
-    for kind, cube in (("c1", c1), ("r1", r1), ("n1", n1)):
+    for kind, cube in (("c1", c1), ("n1", n1)):
         rows = t[t["kind"] == kind]
         assert np.all(rows["vmin"] == qacs.idl_percentile(cube, 85))
         assert np.all(rows["vmax"] == qacs.idl_percentile(cube, 0.5))
+    # r1: symmetric, +-max(|1st|, |99th| percentile) (fixed, #38)
+    lim = max(abs(qacs.idl_percentile(r1, 99)), abs(qacs.idl_percentile(r1, 1)))
+    rows = t[t["kind"] == "r1"]
+    assert np.all(rows["vmin"] == -lim) and np.all(rows["vmax"] == lim)
+    assert t.meta["has_mask"]
+    assert list(t.meta["fov_box_y0y1x0x1"]) == list(
+        qacsp.fov_box(np.any(np.isfinite(c1), axis=0)))
     # s1 = |c1/n1| only inside the mask
     for k in range(nchan):
         s1 = np.abs(c1[k] / n1[k])
@@ -508,3 +600,28 @@ def test_channel_maps_without_noise_and_residual(tmp_path):
                                             stage="postprocess", mask_file=files["mask_file"])
     t = Table.read(out)
     assert list(t["kind"]) == ["c1"] * 4
+
+
+def test_channel_maps_without_mask(tmp_path):
+    """Fixed (#38): without a mask, s1 and t1 are not blanked."""
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path, nchan=4)
+    mask_file = files.pop("mask_file")
+    root = str(tmp_path / "cube_show_channel_maps")
+    cube = files.pop("cube_file")
+    out = qacsp.plot_cube_show_channel_maps(infile=cube, outfile_root=root,
+                                            stage="imaging", **files)
+    t = Table.read(out)
+    assert not t.meta["has_mask"]
+    c1 = fits.getdata(cube).astype(np.float32)
+    n1 = fits.getdata(files["noise_file"]).astype(np.float32)
+    for k in range(4):
+        row = t[(t["kind"] == "s1") & (t["chan_index"] == k)][0]
+        with np.errstate(all="ignore"):
+            s1 = np.abs(c1[k] / n1[k])
+        assert row["n_finite"] == np.count_nonzero(np.isfinite(s1))
+        assert row["n_mask"] == 0
+        row_t1 = t[(t["kind"] == "t1") & (t["chan_index"] == k)][0]
+        assert (row["n_finite"] > 0) == (row_t1["n_finite"] > 0) == np.isfinite(c1[k]).any()
+    assert os.path.isfile(mask_file)

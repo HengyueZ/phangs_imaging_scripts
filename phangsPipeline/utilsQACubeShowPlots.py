@@ -16,7 +16,9 @@ diagnostics/cube_show_qa.py, which port the plotting part of Annie
 Hughes' IDL phangs_cube_show.pro.
 
 The figures are those of the original, bugs included (QA_PLAN §3
-rule 9; listed in issue #37). Differences, decided by the team
+rule 9; listed in issues #37 and #38), except for the bugs of #38
+fixed in the density spectra, rms per channel, moment-0 map and
+channel maps (see their docstrings). Differences, decided by the team
 (QA_PLAN §9):
 
 - The statistics are computed once per cube (CubeShowData) and shared
@@ -58,6 +60,7 @@ Example:
 
 import logging
 import os
+import warnings
 
 import numpy as np
 
@@ -638,14 +641,21 @@ def plot_cube_show_avnoisehisto(
 # IDL colour table and step lines
 ##############################################################
 
-def loadct20_cmap():
+def loadct20_cmap(grey_under=True):
     """
     The IDL ``loadct, 20`` colour table of phangs_cube_show.pro, as in
     the original (loadct20_cmap, diagnostics/cube_show_plots.py): a
     hue sweep from blue (240 deg) to red (0 deg) with the lightness
-    from 0 to 0.5; the lowest colour, NaN and values below the range
-    are grey (IDL: TVLCT, cgColor('gray'), 0). Built from a formula,
-    not from IDL's colour table file (to check, #38).
+    from 0 to 0.5; NaN is grey (IDL: TVLCT, cgColor('gray'), 0). Built
+    from a formula, not from IDL's colour table file (not checked
+    against IDL's colors1.tbl, #38).
+
+    Args:
+        grey_under (bool, optional): As the original, the lowest colour
+            and values below the range are grey too, so they can't be
+            told from NaN. False (#38): the lowest colour is that of
+            the formula and values below the range take it. Defaults
+            to True.
     """
     import colorsys
     import matplotlib.colors
@@ -658,14 +668,16 @@ def loadct20_cmap():
         hue = (240.0 / 360.0) * (1.0 - t[i])
         light = 0.5 * t[i]
         rgb[i] = colorsys.hls_to_rgb(hue, light, 1.0)
-    rgb[0] = matplotlib.colors.to_rgb('gray')
+    if grey_under:
+        rgb[0] = matplotlib.colors.to_rgb('gray')
+    under = matplotlib.colors.to_rgb('gray') if grey_under else tuple(rgb[0])
     cmap = ListedColormap(rgb, name='loadct20')
-    # NaN and values below the range grey (set_bad, set_under in the
-    # original; with_extremes where available, same colours)
+    # NaN (and, as in the original, values below the range) grey
+    # (set_bad, set_under; with_extremes where available, same colours)
     if hasattr(cmap, 'with_extremes'):
-        return (cmap.with_extremes(bad='gray', under='gray'))
+        return (cmap.with_extremes(bad='gray', under=under))
     cmap.set_bad(color='gray')
-    cmap.set_under(color='gray')
+    cmap.set_under(color=under)
     return (cmap)
 
 
@@ -699,6 +711,11 @@ def _input_meta(cs):
 # Density spectra (IDL "Antonio" plots)
 ##############################################################
 
+# Lower end of the log10(Npixels) colour range: 0.3 in the original
+# (single-pixel bins grey), 0 since #38
+
+DENSITY_VMIN = 0.0
+
 def plot_cube_show_density(
         infile=None,
         outfile_root=None,
@@ -723,11 +740,16 @@ def plot_cube_show_density(
     [_mask], r1_stats_per_channel[_mask] (with a residual cube),
     n1_stats_per_channel[_mask] (if the noise cube has a finite value).
 
-    As in the original (bugs kept, #38): the image is half a channel
-    off the lines and the last channel is cut; the _mask variants are
-    made also without a mask (empty); the colour bar label overlaps
-    the velocity axis label; the peak line is at the left bin edge;
-    single-pixel bins are below vmin = 0.3 (grey).
+    Fixed (#38): channel c (1-based) is drawn on [c - 0.5, c + 0.5],
+    image and lines alike, and all channels are shown (the original
+    puts the image half a channel off the lines and cuts the last
+    channel); the _mask variants are skipped without a mask (the
+    original makes them, empty); the colour bar label is above the
+    colour bar (it overlapped the velocity label); the peak line is at
+    the centre of the densest bin (the original and IDL: left edge);
+    the colour range starts at log10(1) = 0, so single-pixel bins are
+    coloured (the original's vmin = 0.3 drew them grey like empty
+    bins, which stay grey).
 
     The ECSV has one row per channel drawn (channel 1-based as drawn,
     chan_index 0-based, velocity, the lines, and the 1000 counts of
@@ -742,7 +764,8 @@ def plot_cube_show_density(
 
     Raises:
         utilsQA.QACheckSkipped: outputs exist and overwrite is False,
-            or the variant doesn't apply (no residual / no noise).
+            or the variant doesn't apply (no residual / no noise / no
+            mask).
     """
 
     files = dict(noise_file=noise_file, mask_file=mask_file,
@@ -762,7 +785,11 @@ def plot_cube_show_density(
         raise utilsQA.QACheckSkipped("no residual cube")
     if key == 'n1' and not cs.noise_file:
         raise utilsQA.QACheckSkipped("no noise cube")
+    if mask and not cs.mask_file:
+        raise utilsQA.QACheckSkipped("no mask cube")
     cstr = cs.stats()
+    if mask and not cstr['m1_file']:
+        raise utilsQA.QACheckSkipped("no mask cube")
     if key == 'n1' and not utilsQACubeShow.has_noise(cstr):
         raise utilsQA.QACheckSkipped("no finite value in the noise cube")
     d = cs.density().get(variant)
@@ -803,7 +830,10 @@ def plot_cube_show_density(
     else:
         legend_title = cstr['galaxy'] + ' noise' + (', in mask' if mask else '')
 
-    pkval = utilsQACubeShow.density_peak_line(density, ylocations)
+    # Peak line at the bin centres (#38)
+    ycentres = np.asarray(ylocations, dtype=float) + 0.5 * (yr[1] - yr[0]) / float(
+        utilsQACubeShow.DENSITY_NBINS)
+    pkval = utilsQACubeShow.density_peak_line(density, ycentres)
     with np.errstate(divide='ignore'):
         logden = np.log10(density, where=density > 0,
                           out=np.full_like(density, np.nan))
@@ -833,22 +863,25 @@ def plot_cube_show_density(
     table.meta.update({
         'plot': variant, 'cube_key': key, 'mask': bool(mask), 'zoom': bool(zoom),
         'x0': int(x0), 'x1': int(x1), 'y0': float(yr[0]), 'y1': float(yr[1]),
-        'nbins_y': utilsQACubeShow.DENSITY_NBINS, 'vmin': 0.3, 'vmax': float(vmax),
+        'nbins_y': utilsQACubeShow.DENSITY_NBINS, 'vmin': DENSITY_VMIN, 'vmax': float(vmax),
         'rms0': float(rms0),
         'note': 'density: counts per value bin, bins of equal width from y0 to y1; '
-                'peak_density is the left edge of the densest bin',
+                'peak_density is the centre of the densest bin; channel c is drawn '
+                'on [c - 0.5, c + 0.5]',
     })
 
-    cmap = loadct20_cmap()
+    # Empty bins NaN (grey), single-pixel bins the lowest colour (#38)
+    cmap = loadct20_cmap(grey_under=False)
     with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
         import matplotlib.pyplot as plt
         from matplotlib.lines import Line2D
 
         fig = plt.figure(figsize=(15.0, 10.0))
         ax = fig.add_axes([0.2, 0.2, 0.6, 0.6])
+        # Channel c (1-based) on [c - 0.5, c + 0.5], as the lines (#38)
         img = ax.imshow(logden.T, origin='lower', cmap=cmap, aspect='auto',
-                        interpolation='nearest', vmin=0.3, vmax=vmax,
-                        extent=(x0, x1 + 1, yr[0], yr[1]))
+                        interpolation='nearest', vmin=DENSITY_VMIN, vmax=vmax,
+                        extent=(x0 + 0.5, x1 + 1.5, yr[0], yr[1]))
 
         chans = np.arange(nchans) + 1.0
         chans_sel = chans[x0:x1 + 1]
@@ -869,7 +902,7 @@ def plot_cube_show_density(
             _line(np.asarray(med[x0:x1 + 1]) - 3 * np.asarray(rms[x0:x1 + 1]), 'blue')
         _line(pkval, 'purple')
 
-        ax.set_xlim([x0, x1])
+        ax.set_xlim([x0 + 0.5, x1 + 1.5])
         ax.set_ylim(yr)
         ax.set_xlabel('Channel number', fontsize=15)
         ax.set_ylabel(bunit, fontsize=15)
@@ -898,8 +931,12 @@ def plot_cube_show_density(
             except Exception:
                 pass
 
-        cbax = fig.add_axes([0.2, 0.87, 0.6, 0.04])
+        # Ticks and label above the colour bar (IDL /top), clear of the
+        # velocity axis label (#38)
+        cbax = fig.add_axes([0.2, 0.88, 0.6, 0.03])
         cb = fig.colorbar(img, cax=cbax, orientation='horizontal')
+        cbax.xaxis.set_ticks_position('top')
+        cbax.xaxis.set_label_position('top')
         cb.set_label('log(Npixels)', fontsize=11)
         cb.ax.tick_params(labelsize=10)
 
@@ -941,6 +978,23 @@ plot_cube_show_n1_stats_per_channel_mask = _density_check('n1_stats_per_channel_
 # RMS per channel
 ##############################################################
 
+def rms_per_channel_yrange(curves):
+    """
+    y range of rms_per_channel (#38): from min(0, lowest value) to 1.1
+    times the highest value of the curves, with 5 % of the range below,
+    so the zero line shows. [0, 1] if no curve has a finite value.
+    """
+    vals = np.concatenate([np.asarray(c, dtype=float).ravel() for c in curves])
+    vals = vals[np.isfinite(vals)]
+    if vals.size == 0:
+        return ((0.0, 1.0))
+    lo = min(0.0, float(np.min(vals)))
+    hi = 1.1 * float(np.max(vals))
+    if hi <= lo:
+        hi = lo + 1.0
+    return ((lo - 0.05 * (hi - lo), hi))
+
+
 def plot_cube_show_rms_per_channel(
         infile=None,
         outfile_root=None,
@@ -955,16 +1009,20 @@ def plot_cube_show_rms_per_channel(
     """
     Noise per channel: the robust rms of the data channel (red) and
     the median of the noise cube (blue), for all pixels (thick) and
-    outside the mask (thin; legend "no signal"), against the 1-based
-    channel number, with the velocity on top (rms_per_channel.png).
-    Port of plot_rms_per_channel (Daizhong Liu,
-    diagnostics/cube_show_plots.py; IDL phangs_cube_show.pro
-    l. 968-1014), issue #31. Made only if the noise cube has a finite
-    value, as in the original driver.
+    outside the mask (thin), against the 1-based channel number, with
+    the velocity on top (rms_per_channel.png). Port of
+    plot_rms_per_channel (Daizhong Liu, diagnostics/cube_show_plots.py;
+    IDL phangs_cube_show.pro l. 968-1014), issue #31. Made only if the
+    noise cube has a finite value, as in the original driver.
 
-    As in the original (bugs kept, #38): the y range is [0.6 min, 1.3
-    max] of the noise cube only, so the cube rms can be cut off; the
-    last half channel is cut off; the zero line is never visible.
+    Fixed (#38): the y range is from min(0, lowest curve) to 1.1 times
+    the highest curve, with a margin, so all curves and the zero line
+    are shown (the original: [0.6 min, 1.3 max] of the noise cube, so
+    the cube rms could be cut off and the zero line never shown); the
+    x range is [0.5, nchan + 0.5] (the original cut the last half
+    channel); the thin curves are labelled "outside mask" (the
+    original: "no signal") and are not drawn without a mask (they are
+    then the thick curves).
 
     Args: see plot_cube_show_datahisto (no zoom).
 
@@ -990,14 +1048,15 @@ def plot_cube_show_rms_per_channel(
     import matplotlib
     from astropy.table import Table
 
-    ymax = 1.3 * abs(float(cstr['n1_stats']['max']))
-    ymin = 0.6 * float(cstr['n1_stats']['min'])
-    yr = [ymin, ymax]
+    has_mask = bool(cstr['m1_file'])
     nchans = int(cstr['c1_dims'][2])
     chans = np.arange(nchans) + 1.0
     vchans = cstr['vchans']
     curves = (('c1_chanrms', 'red', 2.5), ('n1_chanmed', 'blue', 2.5),
               ('c1_chanrms_nom', 'red', 1), ('n1_chanmed_nom', 'blue', 1))
+    drawn = [c for c in curves if has_mask or not c[0].endswith('_nom')]
+    ymin, ymax = rms_per_channel_yrange([cstr[c[0]] for c in drawn])
+    yr = [ymin, ymax]
 
     table = Table()
     table['channel'] = np.arange(nchans) + 1
@@ -1008,7 +1067,8 @@ def plot_cube_show_rms_per_channel(
     table.meta.update(_common_meta(cs, cstr, stage))
     table.meta.update(_input_meta(cs))
     table.meta.update({'plot': 'rms_per_channel', 'ymin': float(ymin), 'ymax': float(ymax),
-                       'ylabel': 'RMS in Channel ' + cstr['c1_bunit']})
+                       'ylabel': 'RMS in Channel ' + cstr['c1_bunit'],
+                       'has_mask': has_mask, 'curves_drawn': [c[0] for c in drawn]})
 
     with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
         import matplotlib.pyplot as plt
@@ -1017,10 +1077,10 @@ def plot_cube_show_rms_per_channel(
         fig = plt.figure(figsize=(15.0, 6.7))
         ax = fig.add_axes([0.1, 0.15, 0.78, 0.75])
         ax.plot(chans, np.zeros_like(chans), ls=':', color='black', lw=2)
-        for name, color, lw in curves:
+        for name, color, lw in drawn:
             xx, yy = _steps(chans, cstr[name])
             ax.step(xx, yy, where='mid', color=color, lw=lw)
-        ax.set_xlim([0, nchans])
+        ax.set_xlim([0.5, nchans + 0.5])
         ax.set_ylim(yr)
         ax.set_xlabel('Channel number', fontsize=15)
         ax.set_ylabel('RMS in Channel ' + cstr['c1_bunit'], fontsize=15)
@@ -1036,11 +1096,16 @@ def plot_cube_show_rms_per_channel(
                 secx.tick_params(labelsize=12)
             except Exception:
                 pass
-        handles = [Line2D([0], [0], color='black', lw=2, label=cstr['galaxy']),
-                   Line2D([0], [0], color='red', lw=2.5, label='Cube RMS'),
-                   Line2D([0], [0], color='red', lw=1, label='Cube RMS (no signal)'),
-                   Line2D([0], [0], color='blue', lw=2.5, label='Noise'),
-                   Line2D([0], [0], color='blue', lw=1, label='Noise (no signal)')]
+        handles = [Line2D([0], [0], color='black', lw=2,
+                          label=cstr['galaxy'] + ('' if has_mask else ' (no mask)')),
+                   Line2D([0], [0], color='red', lw=2.5, label='Cube RMS')]
+        if has_mask:
+            handles.append(Line2D([0], [0], color='red', lw=1,
+                                  label='Cube RMS (outside mask)'))
+        handles.append(Line2D([0], [0], color='blue', lw=2.5, label='Noise'))
+        if has_mask:
+            handles.append(Line2D([0], [0], color='blue', lw=1,
+                                  label='Noise (outside mask)'))
         ax.legend(handles=handles, loc='upper left', fontsize=10,
                   facecolor='lightgray', edgecolor='black', framealpha=1.0)
         ok = _save(fig, outfile_root, table)
@@ -1072,10 +1137,11 @@ def plot_cube_show_c1mom0(
     of plot_moment0 (Daizhong Liu, diagnostics/cube_show_plots.py;
     IDL phangs_cube_show.pro l. 415-462), issue #32.
 
-    As in the original (bugs kept, #38): pixels with no finite value
-    in any channel are 0 (np.nansum), and the 0s enter the percentile,
-    so the map is saturated for padded cubes; without a channel width
-    the map is the plain sum but the label still says km/s.
+    Fixed (#38): pixels with no finite value in any channel are NaN
+    (grey) and stay out of the colour range (the original: 0 from
+    np.nansum, which enter the percentile, so the map of a padded cube
+    is saturated); without a channel width the map is the plain sum
+    and the label says "<bunit> x channel" (the original: km/s).
 
     The ECSV has one row: the percentile, the colour range and the
     statistics of the map (the map itself is not stored).
@@ -1104,11 +1170,17 @@ def plot_cube_show_c1mom0(
     chanw = cstr['c1_chanw']
     with np.errstate(all='ignore'):
         mom0 = cstr['c1_chansum_map'] * (chanw if np.isfinite(chanw) else 1.0)
+    # NaN outside the field of view (#38)
+    mom0 = np.where(cstr['c1_anyfinite_map'], mom0, np.nan).astype(mom0.dtype)
     perc = 30 if saturated else 5
-    with np.errstate(all='ignore'):
-        immin = float(np.nanmin(mom0))
+    with np.errstate(all='ignore'), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        immin = float(np.nanmin(mom0)) if np.any(np.isfinite(mom0)) else np.nan
         immax = utilsQACubeShow.idl_percentile(mom0, perc)
-    tit = '%s.%s' % (cstr['c1_bunit'], cstr['c1_vunit'])
+    if np.isfinite(chanw):
+        tit = '%s.%s' % (cstr['c1_bunit'], cstr['c1_vunit'])
+    else:
+        tit = '%s x channel' % cstr['c1_bunit']
 
     finite = np.isfinite(mom0)
     table = Table()
@@ -1126,7 +1198,8 @@ def plot_cube_show_c1mom0(
                        'chanw_kms': float(chanw), 'colorbar_label': tit,
                        'nx': int(mom0.shape[1]), 'ny': int(mom0.shape[0]),
                        'map_dtype': str(mom0.dtype),
-                       'note': 'vmax = idl_percentile(map, perc): perc percent of the '
+                       'note': 'map NaN where no channel is finite; vmax = '
+                               'idl_percentile(map, perc): perc percent of the finite '
                                'pixels above'})
 
     cmap = loadct20_cmap()
@@ -1156,6 +1229,23 @@ def plot_cube_show_c1mom0_sat(**kwargs):
 # Per-channel maps
 ##############################################################
 
+def fov_box(anyfinite, margin=0.05):
+    """
+    (y0, y1, x0, x1), the slice bounds of the pixels True in anyfinite
+    (the field of view) with a margin of a fraction of the box size on
+    each side, clipped to the plane; the whole plane if none is True.
+    """
+    ny, nx = anyfinite.shape
+    rows = np.flatnonzero(anyfinite.any(axis=1))
+    cols = np.flatnonzero(anyfinite.any(axis=0))
+    if rows.size == 0 or cols.size == 0:
+        return ((0, ny, 0, nx))
+    my = int(np.ceil(margin * (rows[-1] - rows[0] + 1)))
+    mx = int(np.ceil(margin * (cols[-1] - cols[0] + 1)))
+    return ((max(0, rows[0] - my), min(ny, rows[-1] + 1 + my),
+             max(0, cols[0] - mx), min(nx, cols[-1] + 1 + mx)))
+
+
 CHAN_DPI = 80
 
 
@@ -1174,7 +1264,7 @@ def plot_cube_show_channel_maps(
     One map per channel of the data (c1), |data/noise| (s1), residual
     (r1), |data/residual| (t1) and noise (n1), in the IDL colour table
     20 with the mask as a contour (white on c1, black on r1 and t1),
-    pixel axes, title 'channel <k+1>'. Port of plot_channel_maps
+    pixel axes, title 'channel <k+1>' and the velocity. Port of plot_channel_maps
     (Daizhong Liu, diagnostics/cube_show_plots.py; IDL
     phangs_cube_show.pro l. 1328-1573), issue #33. Not the 16-panel
     channel_maps of #10.
@@ -1187,9 +1277,17 @@ def plot_cube_show_channel_maps(
     cube has a finite value; one colour range per cube, from the 15th
     to the 99.5th percentile of the whole cube (sampled for large
     cubes, see utilsQACubeShow.Sampler), [0, 10] for s1, [-0.5, 5] for
-    t1; s1 and t1 NaN outside the mask. Bugs kept (#38): values below
-    the range are grey like NaN (15 % of the pixels), s1 and t1 are
-    empty without a mask, the y label is cut off.
+    t1; s1 and t1 NaN outside the mask.
+
+    Fixed (#38): values below the range take the lowest colour, only
+    NaN is grey (the original draws both grey, 15 % of the pixels);
+    without a mask s1 and t1 are not blanked (the original: all NaN);
+    r1 has a symmetric range, +-max(|1st|, |99th| percentile) (the
+    original: 15th to 99.5th, the negative half grey); the maps are
+    cut to the field of view (pixels finite in any channel, with a
+    5 % margin; the axes keep the pixel numbers of the full plane);
+    the y label is no longer cut off. The ECSV statistics are of the
+    full plane.
 
     The channels are read again (a third pass), after the statistics.
 
@@ -1226,6 +1324,7 @@ def plot_cube_show_channel_maps(
 
     do_noise = utilsQACubeShow.has_noise(cstr)
     do_r1 = bool(cs.residual_file)
+    has_mask = bool(cstr['m1_file'])
     immin_c1 = cstr['c1_percentiles'][85]
     immax_c1 = cstr['c1_percentiles'][0.5]
     immin_n1 = immax_n1 = np.nan
@@ -1233,13 +1332,17 @@ def plot_cube_show_channel_maps(
         immin_n1 = cstr['n1_percentiles'][85]
         immax_n1 = cstr['n1_percentiles'][0.5]
     if do_r1:
-        immin_r1 = cstr['r1_percentiles'][85]
-        immax_r1 = cstr['r1_percentiles'][0.5]
+        # Symmetric (#38)
+        lim_r1 = max(abs(cstr['r1_percentiles'][99]), abs(cstr['r1_percentiles'][1]))
+        immin_r1, immax_r1 = -lim_r1, lim_r1
+    fov = fov_box(cstr['c1_anyfinite_map'])
 
     if not os.path.isdir(png_dir):
         os.makedirs(png_dir)
 
-    cmap = loadct20_cmap()
+    cmap = loadct20_cmap(grey_under=False)
+    vchans = np.asarray(cstr['vchans'], dtype=float)
+    yy0, yy1, xx0, xx1 = fov
     rows = []
 
     def _one_channel(plane, k, tag, vmin, vmax, contour_color, m1p):
@@ -1258,13 +1361,20 @@ def plot_cube_show_channel_maps(
         # An incomplete set is remade whole, as the panels (PR #68 review)
         fig = plt.figure(figsize=(6.7, 6.7))
         try:
-            ax = fig.add_axes([0.07, 0.07, 0.8, 0.8])
-            img = ax.imshow(plane, origin='lower', cmap=cmap,
-                            interpolation='nearest', vmin=vmin, vmax=vmax)
+            # Cut to the field of view, pixel numbers of the full plane;
+            # y label inside the figure (#38)
+            ax = fig.add_axes([0.1, 0.07, 0.77, 0.8])
+            img = ax.imshow(plane[yy0:yy1, xx0:xx1], origin='lower', cmap=cmap,
+                            interpolation='nearest', vmin=vmin, vmax=vmax,
+                            extent=(xx0 - 0.5, xx1 - 0.5, yy0 - 0.5, yy1 - 0.5))
             if contour:
-                ax.contour(m1p.astype(float), levels=[0.5],
+                ax.contour(np.arange(xx0, xx1), np.arange(yy0, yy1),
+                           m1p[yy0:yy1, xx0:xx1].astype(float), levels=[0.5],
                            colors=contour_color, linewidths=2)
-            ax.set_title('channel %d' % (k + 1), fontsize=13)
+            title = 'channel %d' % (k + 1)
+            if np.isfinite(vchans[k]):
+                title += ', %.1f km/s' % vchans[k]
+            ax.set_title(title, fontsize=13)
             ax.set_xlabel('x [pix]', fontsize=10)
             ax.set_ylabel('y [pix]', fontsize=10)
             cbax = fig.add_axes([0.885, 0.07, 0.025, 0.8])
@@ -1281,13 +1391,17 @@ def plot_cube_show_channel_maps(
             if do_noise:
                 with np.errstate(divide='ignore', invalid='ignore'):
                     s1p = np.abs(c1p / n1p)
-                s1p[~m1p | ~c1fin] = np.nan
+                s1p[~c1fin] = np.nan
+                if has_mask:
+                    s1p[~m1p] = np.nan
                 _one_channel(s1p, k, 's1', 0.0, 10.0, None, m1p)
             if do_r1:
                 _one_channel(r1p, k, 'r1', immin_r1, immax_r1, 'black', m1p)
                 with np.errstate(divide='ignore', invalid='ignore'):
                     t1p = np.abs(c1p / r1p)
-                t1p[~m1p | ~c1fin] = np.nan
+                t1p[~c1fin] = np.nan
+                if has_mask:
+                    t1p[~m1p] = np.nan
                 _one_channel(t1p, k, 't1', -0.5, 5.0, 'black', m1p)
             if do_noise:
                 _one_channel(n1p, k, 'n1', immin_n1, immax_n1, None, m1p)
@@ -1299,6 +1413,7 @@ def plot_cube_show_channel_maps(
     table.meta.update(_input_meta(cs))
     table.meta.update({'plot': 'cube_show_channel_maps', 'png_dir': png_dir,
                        'has_noise': do_noise, 'has_residual': do_r1,
+                       'has_mask': has_mask, 'fov_box_y0y1x0x1': [int(v) for v in fov],
                        'sampling_c1': cstr['sampling']['c1'],
                        'note': 'one row per PNG; vmin, vmax: colour range; min, max, '
                                'mean, n_finite: of the plotted plane'})
