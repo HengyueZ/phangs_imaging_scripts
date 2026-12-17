@@ -196,30 +196,35 @@ def _draw_histogram(hist, curves, xr, yr, bunit, ylabel, text, text_kw,
     The figure of the cube_show histograms (original layout): 10 x 10
     inch, axes at [0.2, 0.2, 0.6, 0.6], dotted zero line, each curve
     as ax.step(left bin edges, fraction, where='mid'), text block, no
-    title. curves: list of (name, colour, line width).
+    title. curves: list of (name, colour, line width). The figure is
+    closed if drawing fails (_save closes it after saving).
     """
     import matplotlib.pyplot as plt
 
     edges = hist['edges']
     fig = plt.figure(figsize=(10.0, 10.0))
-    ax = fig.add_axes([0.2, 0.2, 0.6, 0.6])
-    ax.plot([0, 0], [-100, 100], ls=':', color='black', lw=2)
-    with np.errstate(all='ignore'):
-        for name, colour, lw in curves:
-            counts = hist['counts'][name]
-            ax.step(edges[:-1], counts / float(np.sum(counts)), where='mid',
-                    color=colour, lw=lw)
-    ax.set_xlim(xr)
-    ax.set_ylim(yr)
-    ax.set_xlabel(bunit, fontsize=18)
-    ax.set_ylabel(ylabel, fontsize=18)
-    ax.tick_params(labelsize=14)
-    ax.text(s='\n'.join(text), transform=ax.transAxes, **text_kw)
-    if legend is not None:
-        from matplotlib.lines import Line2D
-        handles = [Line2D([0], [0], color=colour, lw=2, label=label)
-                   for label, colour in legend]
-        ax.legend(handles=handles, loc='upper right', fontsize=12, frameon=False)
+    try:
+        ax = fig.add_axes([0.2, 0.2, 0.6, 0.6])
+        ax.plot([0, 0], [-100, 100], ls=':', color='black', lw=2)
+        with np.errstate(all='ignore'):
+            for name, colour, lw in curves:
+                counts = hist['counts'][name]
+                ax.step(edges[:-1], counts / float(np.sum(counts)), where='mid',
+                        color=colour, lw=lw)
+        ax.set_xlim(xr)
+        ax.set_ylim(yr)
+        ax.set_xlabel(bunit, fontsize=18)
+        ax.set_ylabel(ylabel, fontsize=18)
+        ax.tick_params(labelsize=14)
+        ax.text(s='\n'.join(text), transform=ax.transAxes, **text_kw)
+        if legend is not None:
+            from matplotlib.lines import Line2D
+            handles = [Line2D([0], [0], color=colour, lw=2, label=label)
+                       for label, colour in legend]
+            ax.legend(handles=handles, loc='upper right', fontsize=12, frameon=False)
+    except Exception:
+        plt.close(fig)
+        raise
     return (fig)
 
 

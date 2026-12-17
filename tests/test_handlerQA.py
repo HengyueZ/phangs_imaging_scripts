@@ -829,3 +829,29 @@ def test_cube_show_inputs_from_keys(key_handler):
     os.remove(derived_dir + "/" + stem + "_strictmask.fits")
     cs = _inputs("postprocess", {"pb": "missing_pb.fits"})
     assert os.path.basename(cs.mask_file) == stem + "_broadmask.fits"
+
+
+def test_cube_show_input_error_fails_only_cube_show_checks(key_handler, monkeypatch):
+    """An error while choosing the cube_show inputs is recorded on each
+    cube_show check; the other checks of the stage still run (review of #67)."""
+
+    pytest.importorskip("matplotlib")
+
+    from phangsPipeline.handlerQA import CUBE_SHOW_CHECKS
+
+    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+    os.makedirs(imaging_dir, exist_ok=True)
+    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+
+    def broken(*args, **kwargs):
+        raise OSError("derived directory unreadable")
+    monkeypatch.setattr(key_handler, "get_derived_dir_for_target", broken)
+
+    results = _qa_handler(key_handler).loop_qa(do_imaging=True)
+
+    status = {r["check"]: r for r in results}
+    for check in CUBE_SHOW_CHECKS:
+        assert status[check]["status"] == "failed"
+        assert "derived directory unreadable" in status[check]["reason"]
+    assert status["cube_statistics"]["status"] == "done"
+    assert status["summary"]["status"] == "done"

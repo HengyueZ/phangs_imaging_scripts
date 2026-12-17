@@ -780,8 +780,13 @@ class Sampler(object):
     more than max_samples values are kept, every second kept value is
     dropped and the stride doubles. So the sample is every stride-th
     value in reading order (channel by channel, row by row):
-    deterministic, spread evenly over the cube, and exact if the set
-    has at most max_samples values. max_samples=None never decimates.
+    deterministic, and exact if the set has at most max_samples
+    values. max_samples=None never decimates. The sample is even in
+    reading order, not necessarily in space: when the number of
+    finite values per row is a multiple of the stride, every row (and
+    channel) keeps the same columns. On NGC 1097 this moves the
+    sampled median and rms by at most 4e-4 of the rms (review of
+    #67).
 
     Note on the mean: the original's np.mean of the full float64
     array and the sum here (per channel in float64, then added) can

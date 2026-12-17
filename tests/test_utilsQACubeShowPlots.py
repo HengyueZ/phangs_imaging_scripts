@@ -19,7 +19,9 @@ from .test_utilsQACubeShow import _cube_set, _header, _write  # noqa: E402
 
 
 def _full_hist(values, nbins, vrange):
-    """The original: np.histogram of the finite values of the full array."""
+    """The original: np.histogram of the finite values of the full array.
+    vrange must be Python floats, as in the original (float(np.nanmin(...)),
+    cube_show_plots.py l. 92-93); see test_histogram_range_as_python_floats."""
     v = np.asarray(values)
     h, edges = np.histogram(v[np.isfinite(v)], bins=nbins, range=vrange)
     return h, edges

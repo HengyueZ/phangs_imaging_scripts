@@ -44,6 +44,13 @@ sample of at most 2e7 values per set; all other values, the histogram
 counts included, are exact. The sampling is written in the metadata of
 each table.
 
+The noise of the cube_show plots is the derived noise cube, which is made
+from the primary-beam corrected cube. At the imaging stage the data cube is
+not primary-beam corrected, so towards the edge of the field the noise is
+larger than in the data by 1/pb, as in the original package. The noise
+plots need the derived products: if the QA is run before the derived stage,
+they are skipped and ``rms0`` is NaN.
+
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
 ``overwrite=False``, plots that already exist are kept and recorded as

@@ -129,6 +129,20 @@ CUBE_SHOW_CHECKS = ['datahisto', 'datahisto_zoom', 'residshisto', 'noisehisto',
                     'avnoisehisto']
 
 
+class _FailedCubeShowInputs(object):
+    """
+    Given to the cube_show checks instead of a CubeShowData when their
+    inputs could not be chosen: any use raises the original error, so
+    each check is recorded as failed with the reason.
+    """
+
+    def __init__(self, error):
+        self._error = error
+
+    def __getattr__(self, name):
+        raise RuntimeError("cube_show inputs could not be chosen: " + repr(self._error))
+
+
 class QAHandler(handlerTemplate.HandlerTemplate):
 
 
@@ -835,6 +849,20 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         return (outdir)
 
+    def _cube_show_check_kwargs_or_error(self, **kwargs):
+        """
+        _cube_show_check_kwargs, but an error while choosing the
+        inputs doesn't stop the other checks of the stage: each
+        cube_show check then gets an input that raises the error, so
+        it is recorded as failed with the reason (review of #67).
+        """
+        try:
+            return (self._cube_show_check_kwargs(**kwargs))
+        except Exception as e:
+            logger.exception("Could not choose the cube_show inputs.")
+            failed = _FailedCubeShowInputs(e)
+            return ({check: {'cube_show': failed} for check in CUBE_SHOW_CHECKS})
+
     def _cube_show_check_kwargs(
             self,
             stage=None,
@@ -952,7 +980,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         # Run the QA checks of this stage (QA_CHECKS)
 
         infile = os.path.abspath(indir) + '/' + input_file
-        check_kwargs = self._cube_show_check_kwargs(
+        check_kwargs = self._cube_show_check_kwargs_or_error(
             stage=stage, target=target, config=config, product=product,
             infile=infile, fname_dict=fname_dict,
             associated_files=associated_files)
@@ -1006,7 +1034,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         # Run the QA checks of this stage (QA_CHECKS)
 
         infile = os.path.abspath(indir) + '/' + input_file
-        check_kwargs = self._cube_show_check_kwargs(
+        check_kwargs = self._cube_show_check_kwargs_or_error(
             stage=stage, target=target, config=config, product=product,
             infile=infile, fname_dict=fname_dict,
             associated_files=associated_files)

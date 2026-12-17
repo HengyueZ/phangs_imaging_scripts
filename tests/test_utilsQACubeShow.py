@@ -305,6 +305,117 @@ def test_compute_cube_show_stats_matches_in_memory(tmp_path, residual):
     assert ("r1_stats" in cstr) == residual
 
 
+def _plain_robust_sigma(values):
+    """IDLAstro robust_sigma.pro, written out with plain numpy for the tests
+    (independent of utilsQACubeShow.robust_sigma)."""
+    y = np.asarray(values, dtype=np.float64)
+    y0 = np.median(y)
+    mad = np.median(np.abs(y - y0)) / 0.6745
+    u2 = ((y - y0) / (6.0 * mad)) ** 2
+    inside = u2 <= 1.0
+    num = np.sum((y[inside] - y0) ** 2 * (1.0 - u2[inside]) ** 4)
+    den = np.sum((1.0 - u2[inside]) * (1.0 - 5.0 * u2[inside]))
+    return np.sqrt(y.size * num / (den * (den - 1.0)))
+
+
+def _plain_percentile(values, perc):
+    """JPBlib percentile.pro: the value with perc % of the data above it,
+    rank N - floor(N perc / 100) of the sorted values (clipped to N - 1)."""
+    s = np.sort(np.asarray(values, dtype=np.float64))
+    return s[min(s.size - int(np.floor(s.size * perc / 100.0)), s.size - 1)]
+
+
+def test_plain_references_by_hand():
+    """The plain-numpy references of the next test, on values worked out by hand."""
+    a = np.arange(1.0, 11.0)
+    # N = 10: perc 1 -> rank 10 clipped to 9 -> 10; 25 -> rank 8 -> 9;
+    # 75 -> rank 3 -> 4; 99 -> rank 1 -> 2
+    assert [_plain_percentile(a, p) for p in (1, 25, 75, 99)] == [10.0, 9.0, 4.0, 2.0]
+    # [-1, 0, 1]: median 0, MAD 1 -> 1 / 0.6745 = 1.48258; u^2 = (1 / 8.89548)^2
+    # = 0.0126375 for +-1 and 0 for 0. numerator = 2 (1 - 0.0126375)^4 = 1.900800,
+    # den = 1 + 2 (1 - 0.0126375)(1 - 0.0631876) = 2.849947,
+    # sigma^2 = 3 * 1.900800 / (2.849947 * 1.849947) = 1.081588 -> 1.039994
+    assert _plain_robust_sigma([-1.0, 0.0, 1.0]) == pytest.approx(1.039994, abs=1e-6)
+
+
+def test_compute_cube_show_stats_against_plain_numpy(tmp_path):
+    """A few per-channel and whole-cube statistics in exact mode against plain
+    numpy and the IDL formulas, not against utilsQACubeShow's own functions
+    (review of #67): median, IDL percentiles, robust rms, flux, and the
+    whole-cube basic statistics."""
+    from phangsPipeline import utilsQACubeShow as qacs
+
+    files = _cube_set(tmp_path)
+    cstr = qacs.compute_cube_show_stats(max_samples=None, galaxy="gal", **files)
+
+    # The per-channel values are computed on the cube's float32 values, as in
+    # the original (np.median of an even number of float32 values averages
+    # the middle two in float32); basic_stats converts to float64 first.
+    c1 = fits.getdata(files["cube_file"]).astype(np.float32)
+    m1 = fits.getdata(files["mask_file"]) > 0
+    r1 = fits.getdata(files["residual_file"]).astype(np.float32)
+
+    for ichan in (0, 4):  # a noise channel and a channel with the line
+        plane, mask = c1[ichan], m1[ichan]
+        fin = np.isfinite(plane)
+        for suffix, sel in [("", fin), ("_m", mask & fin), ("_nom", ~mask & fin)]:
+            v = plane[sel]
+            if v.size == 0:  # e.g. no mask in channel 0: flux 0, the rest NaN
+                assert cstr["c1_chanflux" + suffix][ichan] == 0.0
+                assert np.isnan(cstr["c1_chanmed" + suffix][ichan])
+                assert np.isnan(cstr["c1_chanrms" + suffix][ichan])
+                continue
+            assert cstr["c1_chanflux" + suffix][ichan] == pytest.approx(np.sum(v), rel=1e-6)
+            assert cstr["c1_chanmed" + suffix][ichan] == np.median(v)
+            assert cstr["c1_chanrms" + suffix][ichan] == pytest.approx(
+                _plain_robust_sigma(v), rel=1e-12)
+            for p in (1, 25, 75, 99):
+                assert cstr["c1_chanp%d" % p + suffix][ichan] == _plain_percentile(v, p)
+        rv = r1[ichan][np.isfinite(r1[ichan]) & fin]
+        assert cstr["r1_chanmed"][ichan] == np.median(rv)
+        assert cstr["r1_chanp99"][ichan] == _plain_percentile(rv, 99)
+
+    # The empty last channel
+    assert cstr["c1_chanflux"][-1] == 0.0 and np.isnan(cstr["c1_chanp1"][-1])
+
+    # Whole cube (float64, as basic_stats)
+    c1 = c1.astype(np.float64)
+    v = c1[np.isfinite(c1)]
+    stats = cstr["c1_stats"]
+    assert (stats["min"], stats["max"], stats["ndata"]) == (v.min(), v.max(), v.size)
+    assert stats["median"] == np.median(v)
+    assert stats["sum"] == pytest.approx(np.sum(v), rel=1e-6)
+    assert stats["rms"] == pytest.approx(_plain_robust_sigma(v), rel=1e-12)
+    quarter = c1[:, 5:15, 6:18]  # ny = 20, nx = 24: [ny//4 : 3*(ny//4)], [nx//4 : 3*(nx//4)]
+    q = quarter[np.isfinite(quarter)]
+    assert cstr["c1_stats_quarter"]["median"] == np.median(q)
+    assert cstr["c1_stats_quarter"]["ndata"] == q.size
+
+
+def test_histogram_range_as_python_floats():
+    """The original turns the histogram range into Python floats
+    (cube_show_plots.py: czmin = float(np.nanmin(c1)), l. 92-93, 202-203,
+    243-244). Under NumPy 2 the edges differ for a float32 range, so
+    _Histogram must give the Python-float edges and counts even when it is
+    given float32 scalars (review of #67)."""
+    from phangsPipeline import utilsQACubeShow as qacs
+
+    v = np.random.default_rng(5).normal(0, 1, 200000).astype(np.float32)
+    lo, hi = np.nanmin(v), np.nanmax(v)
+    assert isinstance(lo, np.float32)
+    h_orig, e_orig = np.histogram(v, bins=200, range=(float(lo), float(hi)))
+    h_f32, e_f32 = np.histogram(v, bins=200, range=(lo, hi))
+    # The test can tell the two apart (169 of 201 edges differ here)
+    assert np.any(e_orig != e_f32) and np.any(h_orig != h_f32)
+
+    hist = qacs._Histogram(200, (lo, hi), ["all"])
+    hist.add("all", v[:120000])
+    hist.add("all", v[120000:])
+    res = hist.result()
+    np.testing.assert_array_equal(res["edges"], e_orig)
+    np.testing.assert_array_equal(res["counts"]["all"], h_orig)
+
+
 def test_compute_cube_show_stats_no_noise_no_mask(tmp_path):
     """Missing noise and mask: the values of the original's placeholders
     (NaN noise, empty mask) without full-size cubes."""
