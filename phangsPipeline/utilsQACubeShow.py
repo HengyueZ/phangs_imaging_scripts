@@ -37,9 +37,23 @@ Differences from the original, decided by the team (QA_PLAN §9,
 - A missing noise cube or mask doesn't become a full-size placeholder
   cube; the values are the same (NaN noise, empty mask).
 
-The bugs of the original are kept (QA_PLAN §3 rule 9) and listed in
-issue #37, e.g. the inner quarter is one pixel short (see
-inner_quarter_slices).
+Bugs of the original fixed here (issue #37, QA_PLAN §10):
+
+- The inner quarter includes its last column and row, as IDL hextract
+  does (the original was one pixel short; inner_quarter_slices).
+- The number of histogram bins counts the finite values only (the
+  original counts the NaN pixels too; compute_cube_show_histograms).
+- The green curve of residshisto is the data cube outside the mask
+  ('Signal-free Cube', as in the IDL code), not the residuals.
+- A noise cube that can't be converted to the unit of the data cube
+  keeps its own unit, recorded in cstr['n1_bunit'] and used by the
+  noise plots (the original labels it with the data unit).
+- A spectral axis without CUNIT3 takes the FITS default unit of its
+  CTYPE3 (Hz for FREQ, m/s for velocity), and an unknown unit gives
+  NaN; a FREQ axis without RESTFRQ gives channel indices with a note
+  in cstr['notes'] (the original does it silently).
+- A cube with the shape of the data cube but a different WCS is still
+  used as it is (the original's shortcut), but a note is added.
 
 This module is pure Python and does not require CASA.
 
@@ -217,12 +231,13 @@ def basic_stats(data, robust=True):
 
 def inner_quarter_slices(shape):
     """
-    Slices of the inner quarter of the field of view, as in the
-    original: (all channels, ny//4 : 3*(ny//4), nx//4 : 3*(nx//4)).
+    Slices of the inner quarter of the field of view, as in IDL
+    phangs_cube_show.pro (x0 = nx/4, x1 = 3*x0, hextract with x1 and
+    y1 included): (all channels, ny//4 : 3*(ny//4) + 1,
+    nx//4 : 3*(nx//4) + 1).
 
-    Bug kept from the original (issue #37): the end index is
-    excluded, while IDL hextract includes x1 and y1, so the quarter
-    is one column and one row short of the IDL code's.
+    Fixed (issue #37): the original Python excludes x1 and y1, one
+    column and one row short of the IDL quarter.
 
     Args:
         shape (tuple): Cube shape (nchan, ny, nx).
@@ -235,7 +250,7 @@ def inner_quarter_slices(shape):
     x1 = 3 * (nx // 4)
     y0 = ny // 4
     y1 = 3 * (ny // 4)
-    return ((slice(0, nchan), slice(y0, y1), slice(x0, x1)))
+    return ((slice(0, nchan), slice(y0, y1 + 1), slice(x0, x1 + 1)))
 
 
 ##############################################################
@@ -287,25 +302,69 @@ def get_pixscale_deg(header, wcs_obj=None):
 
 def get_channel_width_kms(header):
     """
-    Channel width in km/s: from a velocity axis (CUNIT3 m/s or km/s),
-    otherwise as a frequency axis converted to a radio velocity width
-    with RESTFRQ (NaN without RESTFRQ).
+    Channel width in km/s: from a velocity axis (CUNIT3 a velocity
+    unit), or from a frequency axis (CUNIT3 a frequency unit)
+    converted to a radio velocity width with RESTFRQ (NaN without
+    RESTFRQ).
 
-    Suspected bug kept (issue #37): a missing or unknown CUNIT3 is
-    treated as a frequency axis in Hz.
+    Fixed (issue #37): the original treats a missing or unknown
+    CUNIT3 as Hz. A missing CUNIT3 now takes the FITS default unit of
+    CTYPE3 (_spectral_unit); a unit that is neither a velocity nor a
+    frequency gives NaN, with a warning.
     """
+    from astropy import units as u
     cdelt3 = float(header.get('CDELT3', np.nan))
-    cunit3 = str(header.get('CUNIT3', '')).strip().lower()
-    factor = {'m/s': 1e-3, 'km/s': 1.0, 'hz': None, 'khz': None,
-              'mhz': None, 'ghz': None}.get(cunit3, None)
-    if factor is None:
-        hz_per_unit = {'hz': 1.0, 'khz': 1e3, 'mhz': 1e6, 'ghz': 1e9}.get(cunit3, 1.0)
-        df = cdelt3 * hz_per_unit
+    cunit3 = _spectral_unit(header)
+    # The units of the original, case-insensitive (CASA writes Hz and
+    # m/s); others through astropy
+    unit = {'m/s': u.m / u.s, 'km/s': u.km / u.s, 'hz': u.Hz, 'khz': u.kHz,
+            'mhz': u.MHz, 'ghz': u.GHz}.get(cunit3)
+    if unit is None:
+        try:
+            unit = u.Unit(str(header.get('CUNIT3', '')).strip())
+        except Exception:
+            unit = None
+    if unit is not None and unit.is_equivalent(u.km / u.s):
+        return (float(abs(cdelt3 * unit.to(u.km / u.s))))
+    if unit is not None and unit.is_equivalent(u.Hz):
+        df = cdelt3 * unit.to(u.Hz)
         restfrq = float(header.get('RESTFRQ', np.nan))
         if not np.isfinite(restfrq) or restfrq <= 0 or not np.isfinite(df):
             return (np.nan)
         return (float(abs(df / restfrq * C_LIGHT_KMS)))
-    return (float(abs(cdelt3 * factor)))
+    logger.warning("Spectral unit CUNIT3=%r (CTYPE3=%r) is neither a velocity nor a "
+                   "frequency; channel width NaN"
+                   % (header.get('CUNIT3', ''), header.get('CTYPE3', '')))
+    return (np.nan)
+
+
+def _spectral_unit(header):
+    """
+    CUNIT3 in lower case; if it is missing, the FITS default unit of
+    CTYPE3 (FITS paper III: Hz for FREQ, m/s for VRAD, VOPT, VELO*;
+    '' otherwise).
+    """
+    cunit3 = str(header.get('CUNIT3', '')).strip().lower()
+    if cunit3:
+        return (cunit3)
+    ctype3 = str(header.get('CTYPE3', '')).strip().upper()
+    if ctype3.startswith('FREQ'):
+        return ('hz')
+    if ctype3.startswith(('VRAD', 'VOPT', 'VELO')):
+        return ('m/s')
+    return ('')
+
+
+def velocity_axis_note(header):
+    """
+    The note of get_velocity_axis_kms for a FREQ axis without RESTFRQ
+    (velocities are then channel indices), or ''.
+    """
+    ctype3 = str(header.get('CTYPE3', '')).strip().upper()
+    restfrq = float(header.get('RESTFRQ', np.nan))
+    if ctype3.startswith('FREQ') and not (np.isfinite(restfrq) and restfrq > 0):
+        return ('FREQ axis without RESTFRQ: channel velocities are channel indices')
+    return ('')
 
 
 def get_velocity_axis_kms(header):
@@ -314,6 +373,12 @@ def get_velocity_axis_kms(header):
     the original: the radio velocity of a FREQ axis (channel indices
     if there is no RESTFRQ), otherwise the linear third axis in m/s or
     km/s, or through the spectral WCS for other units.
+
+    Fixed (issue #37): a missing CUNIT3 takes the FITS default unit of
+    CTYPE3 (the original reads a FREQ axis without CUNIT3 as Hz
+    anyway); channel indices for a FREQ axis without RESTFRQ come
+    with a warning, and compute_cube_show_stats adds
+    velocity_axis_note to cstr['notes'].
 
     Cleanup candidate (spectral-cube with_spectral_unit, as in
     scCubeRoutines; utilsQACubePlots.get_channel_map_velocities).
@@ -324,7 +389,7 @@ def get_velocity_axis_kms(header):
     crval3 = float(header.get('CRVAL3', 0.0))
     cdelt3 = float(header.get('CDELT3', 0.0))
     crpix3 = float(header.get('CRPIX3', 1.0))
-    cunit3 = str(header.get('CUNIT3', '')).strip().lower()
+    cunit3 = _spectral_unit(header)
 
     idx = np.arange(nchan) + 1.0
 
@@ -333,7 +398,7 @@ def get_velocity_axis_kms(header):
         freqs = (crval3 + cdelt3 * (idx - crpix3)) * hz_per_unit
         restfrq = float(header.get('RESTFRQ', np.nan))
         if not np.isfinite(restfrq) or restfrq <= 0:
-            # Suspected bug kept (issue #37): channel indices, silently
+            logger.warning(velocity_axis_note(header))
             return (np.arange(nchan, dtype=float))
         return (C_LIGHT_KMS * (1.0 - freqs / restfrq))
 
@@ -418,8 +483,10 @@ class RegriddedCube(object):
     original (IDL cube_hastrom), with the same interpolation:
 
     - a cube with the same array shape as the data cube is used as it
-      is, with no WCS check (the original's shortcut: it says the
-      clean-mask files have a wrong WCS; to verify, issue #37);
+      is (the original's shortcut: it says the clean-mask files have a
+      wrong WCS). Its WCS is now compared with the data cube's, and a
+      difference is reported in wcs_note (issue #37), but the cube is
+      still not regridded: whether such a WCS can be trusted is open;
     - otherwise, if the spectral axes differ, linear interpolation
       along the velocity axis (as scipy interp1d, NaN outside), which
       needs at most two input channels per output channel;
@@ -439,6 +506,9 @@ class RegriddedCube(object):
         header: Header of the input cube.
         regridded (bool): True if any interpolation is done (the
             original's *_rgd flags).
+        wcs_note (str): For a cube of the same shape as the data
+            cube, a note if its celestial or spectral axis differs from
+            the data cube's; '' otherwise.
     """
 
     def __init__(self, infile, ref_header, ref_shape, order=1):
@@ -465,9 +535,19 @@ class RegriddedCube(object):
         self._same_shape = (tuple(self._data.shape) == self.ref_shape)
         self._spectral = False
         self._spatial = False
+        self.wcs_note = ''
 
         if self._same_shape:
             self.regridded = False
+            differs = [name for name, same in (
+                ('celestial', _same_celestial(self.header, self.ref_header)),
+                ('spectral', _same_spectral_axis(self.header, self.ref_header)))
+                if not same]
+            if differs:
+                self.wcs_note = ('%s: same shape as the data cube but different %s WCS; '
+                                 'used as it is, not regridded'
+                                 % (os.path.basename(str(self.infile)), ' and '.join(differs)))
+                logger.warning(self.wcs_note)
             return
 
         nz, ny, nx = self.ref_shape
@@ -576,8 +656,10 @@ def get_noise_unit_factor(noise_header, cube_header):
     Beam.jtok(RESTFRQ), with the beam of the data cube. Any other
     mismatch: no conversion, only a note.
 
-    Bug kept from the original (issue #37): if the conversion fails,
-    the noise is used unconverted and only a note is added.
+    If the conversion fails or isn't possible, the noise stays in its
+    own unit, with a note; load_cube_show_inputs then records that unit
+    as the noise unit (fixed, issue #37: the original labels the
+    unconverted noise with the data unit).
 
     Returns:
         tuple: (divisor or None, converted, note).
@@ -622,6 +704,9 @@ class CubeShowInputs(object):
         files (dict): Files used ('' if missing), keys c1, n1, r1, m1, pb.
         flags (dict): m1_rgd, n1_rgd, r1_rgd (1 if regridded).
         notes (list): Notes, as in the original.
+        noise_bunit (str): Unit of the noise values that get_planes
+            returns: the data cube's BUNIT if the noise cube has it or
+            was converted to it, else the noise cube's own BUNIT.
         has_noise, has_mask, has_residual (bool).
     """
 
@@ -632,6 +717,7 @@ class CubeShowInputs(object):
         self.flags = {}
         self.notes = []
         self.noise_divisor = None
+        self.noise_bunit = ''
         self._stack = contextlib.ExitStack()
         self._c1 = None
         self._n1 = None
@@ -732,6 +818,8 @@ def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
                 RegriddedCube(mask_file, ref_header, ref_shape, order=0))
             inputs._m1 = m1
             inputs.flags['m1_rgd'] = 1 if m1.regridded else 0
+            if m1.wcs_note:
+                inputs.notes.append(m1.wcs_note)
             inputs.files['m1'] = mask_file
         else:
             inputs.files['m1'] = ''
@@ -743,8 +831,19 @@ def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
             if note:
                 inputs.notes.append(note)
             inputs.noise_divisor = divisor
+            c_bunit = str(ref_header.get('BUNIT', '')).strip()
+            n_bunit = str(n1.header.get('BUNIT', '')).strip()
+            if converted or n_bunit == c_bunit:
+                inputs.noise_bunit = c_bunit
+            else:
+                inputs.noise_bunit = n_bunit
+                inputs.notes.append('noise kept in its own unit %r (data unit %r)'
+                                    % (n_bunit, c_bunit))
+                logger.warning(inputs.notes[-1])
             inputs._n1 = n1
             inputs.flags['n1_rgd'] = 1 if n1.regridded else 0
+            if n1.wcs_note:
+                inputs.notes.append(n1.wcs_note)
             inputs.files['n1'] = noise_file
         else:
             inputs.files['n1'] = ''
@@ -755,6 +854,8 @@ def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
                 RegriddedCube(residual_file, ref_header, ref_shape, order=1))
             inputs._r1 = r1
             inputs.flags['r1_rgd'] = 1 if r1.regridded else 0
+            if r1.wcs_note:
+                inputs.notes.append(r1.wcs_note)
             inputs.files['r1'] = residual_file
         else:
             inputs.flags['r1_rgd'] = 0
@@ -995,6 +1096,9 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
                        int(header.get('NAXIS2', ny)),
                        int(nchans))
     cstr['vchans'] = get_velocity_axis_kms(header)
+    if velocity_axis_note(header):
+        cstr['notes'].append(velocity_axis_note(header))
+    cstr['n1_bunit'] = inputs.noise_bunit if inputs.has_noise else cstr['c1_bunit']
 
     # Per-channel statistics (IDL l. 541-642)
 
@@ -1231,9 +1335,13 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
 def histogram_nbins(size, per_bin):
     """
     Number of bins of the cube_show histograms, as in the original:
-    max(round(size / per_bin), 10), where size counts the NaN pixels
-    too (bug kept, issue #37). per_bin is 1e3 (data, residual, average
-    noise map) or 1e4 (noise cube).
+    max(round(size / per_bin), 10). per_bin is 1e3 (data, residual,
+    average noise map) or 1e4 (noise cube).
+
+    Fixed (issue #37): compute_cube_show_histograms passes the number
+    of finite values as size; the original (and IDL n_elements) counts
+    the NaN pixels too, e.g. ~7e6 bins for the NGC 1097 imaging cube,
+    95 % NaN.
     """
     return (int(max(round(size / per_bin), 10)))
 
@@ -1394,7 +1502,15 @@ def compute_cube_show_second_pass(inputs, cstr):
       plot_residuals_histogram, plot_noise_cube_histogram and
       plot_avnoise_histogram, #26-#29): the range is the exact min and
       max from compute_cube_show_stats, the number of bins
-      histogram_nbins of the full cube size;
+      histogram_nbins of the number of finite values of the set
+      (fixed, issue #37: the original uses the full cube size, NaN
+      included). The residual histogram has three curves on the bins
+      of the residuals (min to max of the residuals): all residuals,
+      the inner quarter, and the data cube outside the mask (fixed,
+      issue #37: the IDL 'Signal-free Cube', c1[c1nosigidx]; the
+      original Python uses the residuals outside the mask). As in IDL
+      histogram and np.histogram, data values outside the residual
+      range are not counted;
     - the density spectra (compute_channel_value_density of the
       original, #30), for each variant of DENSITY_VARIANTS that
       applies (see density_spectrum_setup).
@@ -1405,31 +1521,29 @@ def compute_cube_show_second_pass(inputs, cstr):
 
     Returns:
         dict: 'histograms': 'data' (counts 'all', 'quarter'), 'resid'
-        ('all', 'quarter', 'outside_mask': the residuals outside the
-        mask, as in the original), 'noise' ('all', 'quarter') and
-        'avnoise' ('all', 'quarter'); each with 'nbins', 'range' and
-        'edges', or None if the set has no finite value (or no
-        residual cube). 'density': variant name -> dict with 'x0',
-        'x1', 'yrange', 'density' (channels x0..x1 by DENSITY_NBINS
-        counts) and 'ylocations'; only the variants that apply.
+        ('all', 'quarter', 'signal_free': the data cube outside the
+        mask), 'noise' ('all', 'quarter') and 'avnoise' ('all',
+        'quarter'); each with 'nbins', 'range' and 'edges', or None if
+        the set has no finite value (or no residual cube). 'density':
+        variant name -> dict with 'x0', 'x1', 'yrange', 'density'
+        (channels x0..x1 by DENSITY_NBINS counts) and 'ylocations'; only
+        the variants that apply.
     """
 
-    nchans, ny, nx = inputs.shape
-    size = nchans * ny * nx
     qsl = inner_quarter_slices(inputs.shape)
     qy, qx = qsl[1], qsl[2]
 
     hists = {}
     if cstr['c1_stats']['ndata'] > 0:
-        hists['data'] = _Histogram(histogram_nbins(size, 1.e3),
+        hists['data'] = _Histogram(histogram_nbins(cstr['c1_stats']['ndata'], 1.e3),
                                    (cstr['c1_stats']['min'], cstr['c1_stats']['max']),
                                    ['all', 'quarter'])
     if inputs.has_residual and cstr['r1_stats']['ndata'] > 0:
-        hists['resid'] = _Histogram(histogram_nbins(size, 1.e3),
+        hists['resid'] = _Histogram(histogram_nbins(cstr['r1_stats']['ndata'], 1.e3),
                                     (cstr['r1_stats']['min'], cstr['r1_stats']['max']),
-                                    ['all', 'quarter', 'outside_mask'])
+                                    ['all', 'quarter', 'signal_free'])
     if cstr['n1_stats']['ndata'] > 0:
-        hists['noise'] = _Histogram(histogram_nbins(size, 1.e4),
+        hists['noise'] = _Histogram(histogram_nbins(cstr['n1_stats']['ndata'], 1.e4),
                                     (cstr['n1_stats']['min'], cstr['n1_stats']['max']),
                                     ['all', 'quarter'])
 
@@ -1451,7 +1565,7 @@ def compute_cube_show_second_pass(inputs, cstr):
     if hists or dens:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            for i in range(nchans):
+            for i in range(inputs.shape[0]):
                 c1p, n1p, m1p, r1p = inputs.get_planes(i)
                 planes = {'c1': c1p, 'n1': n1p, 'r1': r1p}
                 for d in dens.values():
@@ -1470,7 +1584,7 @@ def compute_cube_show_second_pass(inputs, cstr):
                 if 'resid' in hists:
                     hists['resid'].add('all', r1p)
                     hists['resid'].add('quarter', r1p[qy, qx])
-                    hists['resid'].add('outside_mask', r1p[~m1p])
+                    hists['resid'].add('signal_free', c1p[~m1p])
                 if 'noise' in hists:
                     hists['noise'].add('all', n1p)
                     hists['noise'].add('quarter', n1p[qy, qx])
@@ -1482,7 +1596,7 @@ def compute_cube_show_second_pass(inputs, cstr):
     if np.any(np.isfinite(avn1)):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            h = _Histogram(histogram_nbins(avn1.size, 1.e3),
+            h = _Histogram(histogram_nbins(int(np.isfinite(avn1).sum()), 1.e3),
                            (float(np.nanmin(avn1)), float(np.nanmax(avn1))),
                            ['all', 'quarter'])
             h.add('all', avn1)

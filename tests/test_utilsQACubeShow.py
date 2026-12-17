@@ -209,9 +209,12 @@ def test_basic_stats_and_quarter():
     assert qacs.basic_stats([])["ndata"] == 0
     assert np.isnan(qacs.basic_stats([])["median"])
 
-    # One pixel short of IDL's quarter (bug kept, #37)
+    # IDL: x0 = nx/4, x1 = 3*x0, hextract includes x1 (fixed, #37)
     _, ys, xs = qacs.inner_quarter_slices((2, 9, 10))
-    assert (ys.start, ys.stop, xs.start, xs.stop) == (2, 6, 2, 6)
+    assert (ys.start, ys.stop, xs.start, xs.stop) == (2, 7, 2, 7)
+    cube = np.arange(2 * 9 * 10).reshape(2, 9, 10)
+    np.testing.assert_array_equal(cube[qacs.inner_quarter_slices(cube.shape)],
+                                  cube[:, 2:6 + 1, 2:6 + 1])
     assert qacs.sigfig(0.012345) == "1.23e-2"
     assert qacs.sigfig(np.nan) == "--"
 
@@ -386,7 +389,7 @@ def test_compute_cube_show_stats_against_plain_numpy(tmp_path):
     assert stats["median"] == np.median(v)
     assert stats["sum"] == pytest.approx(np.sum(v), rel=1e-6)
     assert stats["rms"] == pytest.approx(_plain_robust_sigma(v), rel=1e-12)
-    quarter = c1[:, 5:15, 6:18]  # ny = 20, nx = 24: [ny//4 : 3*(ny//4)], [nx//4 : 3*(nx//4)]
+    quarter = c1[:, 5:16, 6:19]  # ny = 20, nx = 24: IDL y 5..15, x 6..18 inclusive
     q = quarter[np.isfinite(quarter)]
     assert cstr["c1_stats_quarter"]["median"] == np.median(q)
     assert cstr["c1_stats_quarter"]["ndata"] == q.size
@@ -480,6 +483,7 @@ def test_noise_converted_from_k_to_jy_per_beam(tmp_path):
     k_per_jy = Beam(major=3 * u.arcsec, minor=2 * u.arcsec,
                     pa=30 * u.deg).jtok(230.538e9 * u.Hz).value
     assert cstr["notes"] == ["noise cube converted from K to Jy/beam"]
+    assert cstr["n1_bunit"] == "Jy/beam"
     np.testing.assert_allclose(cstr["n1_chanmed"], 2.0 / k_per_jy, rtol=1e-6)
 
 
@@ -568,7 +572,8 @@ def test_regridded_cube_matches_original(tmp_path, order, case):
 
 
 def test_regridded_cube_same_shape_used_as_is(tmp_path):
-    """The original's shortcut: same shape, no WCS check."""
+    """The original's shortcut: same shape, used as it is; a different WCS
+    is now reported in wcs_note (#37), not regridded."""
     from phangsPipeline import utilsQACubeShow as qacs
 
     data = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)
@@ -576,6 +581,112 @@ def test_regridded_cube_same_shape_used_as_is(tmp_path):
     with qacs.RegriddedCube(infile, _header(2, 3, 4), (2, 3, 4), order=1) as rc:
         assert not rc.regridded
         np.testing.assert_array_equal(rc.get_plane(1), data[1])
+        assert rc.wcs_note == ("in.fits: same shape as the data cube but different "
+                               "celestial WCS; used as it is, not regridded")
+    # Same WCS: no note
+    same = _write(tmp_path / "same.fits", data, _header(2, 3, 4))
+    with qacs.RegriddedCube(same, _header(2, 3, 4), (2, 3, 4), order=1) as rc:
+        assert rc.wcs_note == ""
+    # A different spectral axis
+    spec = _write(tmp_path / "spec.fits", data, _header(2, 3, 4, crval3=1.6e6))
+    with qacs.RegriddedCube(spec, _header(2, 3, 4), (2, 3, 4), order=1) as rc:
+        assert "different spectral WCS" in rc.wcs_note
+        np.testing.assert_array_equal(rc.get_plane(0), data[0])
+
+
+def test_same_shape_wcs_note_in_cstr(tmp_path):
+    """The note of a same-shape mask with another WCS reaches cstr['notes'];
+    the mask is still used as it is (#37)."""
+    from phangsPipeline import utilsQACubeShow as qacs
+
+    files = _cube_set(tmp_path, residual=False)
+    m1 = fits.getdata(files["mask_file"])
+    shifted = _write(tmp_path / "shifted_mask.fits", m1,
+                     _header(8, 20, 24, crval12=(40.01, -30.0)))
+    cstr = qacs.compute_cube_show_stats(cube_file=files["cube_file"], mask_file=shifted,
+                                        max_samples=None)
+    ref = qacs.compute_cube_show_stats(cube_file=files["cube_file"],
+                                       mask_file=files["mask_file"], max_samples=None)
+    assert any("shifted_mask.fits: same shape" in n for n in cstr["notes"])
+    assert not any("same shape" in n for n in ref["notes"])
+    assert cstr["m1_rgd"] == 0
+    np.testing.assert_array_equal(cstr["c1_chanflux_m"], ref["c1_chanflux_m"])
+
+
+##############################################################
+# Spectral axis and noise unit (#37)
+##############################################################
+
+@pytest.mark.parametrize("ctype3, cunit3, cdelt3, expected", [
+    ("VRAD", "m/s", -2000.0, 2.0),
+    ("VRAD", "", -2000.0, 2.0),          # FITS default m/s (was read as Hz)
+    ("VRAD", "km/s", 2.5, 2.5),
+    ("VRAD", "m s-1", 500.0, 0.5),
+    ("FREQ", "Hz", 1.0e6, 1.0e6 / 230.538e9 * 299792.458),
+    ("FREQ", "", 1.0e6, 1.0e6 / 230.538e9 * 299792.458),   # FITS default Hz
+    ("FREQ", "MHz", 1.0, 1.0e6 / 230.538e9 * 299792.458),
+    ("VRAD", "furlong", 1.0, np.nan),    # unknown unit: NaN (was read as Hz)
+    ("VRAD", "deg", 1.0, np.nan),
+])
+def test_channel_width_units(ctype3, cunit3, cdelt3, expected):
+    from phangsPipeline import utilsQACubeShow as qacs
+
+    hdr = _header(3, 4, 5, cdelt3=cdelt3)
+    hdr["CTYPE3"] = ctype3
+    if cunit3:
+        hdr["CUNIT3"] = cunit3
+    else:
+        del hdr["CUNIT3"]
+    width = qacs.get_channel_width_kms(hdr)
+    if np.isnan(expected):
+        assert np.isnan(width)
+    else:
+        assert width == pytest.approx(expected, rel=1e-12)
+
+
+def test_freq_axis_without_restfrq_noted(tmp_path):
+    """A FREQ axis without RESTFRQ: channel indices, as in the original,
+    but with a note in cstr['notes'] (#37)."""
+    from phangsPipeline import utilsQACubeShow as qacs
+
+    hdr = _header(4, 6, 8)
+    hdr["CTYPE3"], hdr["CUNIT3"] = "FREQ", "Hz"
+    hdr["CRVAL3"], hdr["CDELT3"] = 230.5e9, 1.0e6
+    del hdr["RESTFRQ"]
+    note = "FREQ axis without RESTFRQ: channel velocities are channel indices"
+    assert qacs.velocity_axis_note(hdr) == note
+    np.testing.assert_array_equal(qacs.get_velocity_axis_kms(hdr), np.arange(4.0))
+    cube = _write(tmp_path / "c.fits", np.ones((4, 6, 8), dtype=np.float32), hdr)
+    cstr = qacs.compute_cube_show_stats(cube_file=cube, max_samples=None)
+    assert note in cstr["notes"]
+    hdr["RESTFRQ"] = 230.538e9
+    assert qacs.velocity_axis_note(hdr) == ""
+    assert qacs.velocity_axis_note(_header(4, 6, 8)) == ""
+
+
+def test_unconverted_noise_keeps_its_unit(tmp_path):
+    """A noise cube that can't be converted keeps its own unit in
+    cstr['n1_bunit'], with a note (#37; the original labels it with the
+    data unit)."""
+    from phangsPipeline import utilsQACubeShow as qacs
+
+    nchan, ny, nx = 3, 8, 10
+    data = np.ones((nchan, ny, nx), dtype=np.float32)
+    noise = np.full((nchan, ny, nx), 2.0, dtype=np.float32)
+    # Data in Jy/beam without a beam: K -> Jy/beam fails
+    cube = _write(tmp_path / "c.fits", data,
+                  _header(nchan, ny, nx, bunit="Jy/beam", beam=False))
+    nfile = _write(tmp_path / "n.fits", noise, _header(nchan, ny, nx, bunit="K"))
+    cstr = qacs.compute_cube_show_stats(cube_file=cube, noise_file=nfile, max_samples=None)
+    assert cstr["n1_bunit"] == "K" and cstr["c1_bunit"] == "Jy/beam"
+    assert "noise kept in its own unit 'K' (data unit 'Jy/beam')" in cstr["notes"]
+    np.testing.assert_array_equal(cstr["n1_chanmed"], 2.0)   # not converted
+
+    # Same unit, and no noise: the data unit
+    same = _write(tmp_path / "n2.fits", noise, _header(nchan, ny, nx, bunit="Jy/beam"))
+    assert qacs.compute_cube_show_stats(cube_file=cube, noise_file=same,
+                                        max_samples=None)["n1_bunit"] == "Jy/beam"
+    assert qacs.compute_cube_show_stats(cube_file=cube, max_samples=None)["n1_bunit"] == "Jy/beam"
 
 
 def test_compute_cube_show_stats_regridded_noise_and_mask(tmp_path):

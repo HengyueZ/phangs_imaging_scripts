@@ -16,10 +16,15 @@ diagnostics/cube_show_qa.py, which port the plotting part of Annie
 Hughes' IDL phangs_cube_show.pro.
 
 The figures are those of the original, bugs included (QA_PLAN §3
-rule 9; listed in issues #37 and #38), except for the bugs of #38
-fixed in the density spectra, rms per channel, moment-0 map and
-channel maps (see their docstrings). Differences, decided by the team
-(QA_PLAN §9):
+rule 9), except for the bugs fixed in issue #37 (the inner quarter
+includes its last column and row; the number of bins counts the finite
+values only; the green curve of residshisto is the data cube outside
+the mask ('Signal-free Cube', as in IDL), and its legend colours match
+the curves; the y labels of residshisto, noisehisto and avnoisehisto
+say 'Fraction of pixels'; the x label of the noise plots is the unit of
+the noise values; see utilsQACubeShow) and in issue #38 (the density
+spectra, rms per channel, moment-0 map and channel maps; see their
+docstrings). Other differences, decided by the team (QA_PLAN §9):
 
 - The statistics are computed once per cube (CubeShowData) and shared
   by the plots, reading one channel at a time; the histograms are
@@ -311,11 +316,12 @@ def plot_cube_show_datahisto(
     l. 1575-1720), issue #26.
 
     As in the original: np.histogram over [min, max] of the cube with
-    max(round(N / 1e3), 10) bins, N counting the NaN pixels (bug kept,
-    #37); the inner quarter is one pixel short (#37); steps drawn at
-    the left bin edges with where='mid'; x range from the 0.5th to the
+    max(round(N / 1e3), 10) bins; steps drawn at the left bin edges with where='mid'; x range from the 0.5th to the
     99.5th percentile (zoom: 10th to 90th); y range up to 1.2 times
-    the highest peak fraction.
+    the highest peak fraction. Fixed (issue #37): N is the number of
+    finite values (the original counts the NaN pixels too) and the
+    inner quarter includes its last column and row (the original is
+    one pixel short).
 
     Args:
         infile (str): Data cube.
@@ -418,18 +424,24 @@ def plot_cube_show_residshisto(
 ):
     """
     Histogram of the residual cube, as fractions of pixels: the whole
-    cube (black), the inner quarter (blue) and the residuals outside
-    the mask (green), with the mean and robust rms of the residuals
-    (residshisto.png). Port of plot_residuals_histogram (Daizhong Liu,
+    cube (black), the inner quarter (blue) and the data cube outside
+    the mask (green, 'Signal-free Cube'), with the mean and robust rms
+    of the residuals (residshisto.png). Port of
+    plot_residuals_histogram (Daizhong Liu,
     diagnostics/cube_show_plots.py; IDL phangs_cube_show.pro
     l. 1872-1967), issue #27. Imaging stage only.
 
-    As in the original, bugs included (#37): the green curve shows the
-    residuals outside the mask, not the data cube as in the IDL code;
-    the legend colours are swapped (blue 'Residuals', black 'Residuals
-    Q'); the y label is '% pixels' for fractions; the bins count the
-    NaN pixels; the x range is symmetric, +-max(|p99|, |p1|) of the
-    residuals; the x label is the data cube's BUNIT.
+    As in the original: bins from the min to the max of the residuals;
+    the x range is symmetric, +-max(|p99|, |p1|) of the residuals; the
+    x label is the data cube's BUNIT. Fixed (issue #37): the green
+    curve is the data cube outside the mask, as in the IDL code (the
+    original Python plots the residuals outside the mask; data values
+    outside the residual range aren't counted, as in IDL); the legend
+    colours match the curves (black 'Residuals', blue 'Residuals Q';
+    swapped in IDL and in the original); the y label is 'Fraction of
+    pixels' (the original says '% pixels' for fractions); the bins
+    count the finite residuals only; the inner quarter includes its
+    last column and row.
 
     Args: see plot_cube_show_datahisto (no zoom).
 
@@ -461,7 +473,7 @@ def plot_cube_show_residshisto(
 
     hh = hist['counts']['all']
     hhq = hist['counts']['quarter']
-    hhc = hist['counts']['outside_mask']
+    hhc = hist['counts']['signal_free']
     yr = [0, 1.2 * max(_peak_fraction(hh), _peak_fraction(hhc), _peak_fraction(hhq))]
     p99 = cstr['r1_percentiles'][99]
     p1 = cstr['r1_percentiles'][1]
@@ -479,20 +491,20 @@ def plot_cube_show_residshisto(
         'quarter': 'channels all, y %s, x %s' % _quarter_str(cstr),
         'residual_file': cs.residual_file,
         'has_mask': bool(cstr['m1_file']), 'mask_file': cstr['m1_file'],
-        'outside_mask_note': 'residuals outside the mask (the IDL code uses the '
-                             'data cube; bug kept, issue #37)',
+        'signal_free_note': 'data cube outside the mask (IDL Signal-free Cube; '
+                            'the original Python used the residuals, fixed in #37)',
         'sampling': cstr['sampling']['r1'],
     })
     table = _histogram_table(hist, [('all', 'all'), ('quarter', 'quarter'),
-                                    ('outside_mask', 'outside_mask')], meta)
+                                    ('signal_free', 'signal_free')], meta)
 
     with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
         fig = _draw_histogram(
             hist, [('all', 'black', 2), ('quarter', 'blue', 1),
-                   ('outside_mask', 'green', 1)], xr, yr,
-            cstr['c1_bunit'], '% pixels', text,
+                   ('signal_free', 'green', 1)], xr, yr,
+            cstr['c1_bunit'], 'Fraction of pixels', text,
             dict(x=0.03, y=0.97, ha='left', va='top', fontsize=12),
-            legend=[('Residuals', 'blue'), ('Residuals Q', 'black'),
+            legend=[('Residuals', 'black'), ('Residuals Q', 'blue'),
                     ('Signal-free Cube', 'green')])
         ok = _save(fig, outfile_root, table)
 
@@ -542,6 +554,7 @@ def _plot_noise_histogram(infile, outfile_root, stage, overwrite, cube_show,
         'ymax': float(yr[1]),
         'mean': text[1], 'rms': text[2],
         'noise_file': cs.noise_file,
+        'noise_bunit': cstr['n1_bunit'],
         'n1_rgd': cstr.get('n1_rgd', 0),
         'notes': list(cstr['notes']),
     })
@@ -555,7 +568,7 @@ def _plot_noise_histogram(infile, outfile_root, stage, overwrite, cube_show,
     with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
         fig = _draw_histogram(
             hist, [('all', 'black', 2), ('quarter', 'blue', 1)], xr, yr,
-            cstr['c1_bunit'], '% pixels', text,
+            cstr['n1_bunit'], 'Fraction of pixels', text,
             dict(x=0.97, y=0.97, ha='right', va='top', fontsize=14))
         ok = _save(fig, outfile_root, table)
 
@@ -583,9 +596,12 @@ def plot_cube_show_noisehisto(
 
     The noise cube is put on the grid and in the unit of the data cube
     (utilsQACubeShow.load_cube_show_inputs). As in the original:
-    max(round(N / 1e4), 10) bins, N counting the NaN pixels (#37);
-    y label '% pixels' for fractions (#37); x label the data cube's
-    BUNIT.
+    max(round(N / 1e4), 10) bins. Fixed (issue #37): N is the number
+    of finite noise values (the original counts the NaN pixels); the
+    y label is 'Fraction of pixels' (original: '% pixels'); the x
+    label is the unit of the noise values, cstr['n1_bunit'] (the
+    original uses the data cube's BUNIT also when the conversion
+    failed); the inner quarter includes its last column and row.
 
     Args: see plot_cube_show_datahisto (no zoom).
 
@@ -619,11 +635,13 @@ def plot_cube_show_avnoisehisto(
     diagnostics/cube_show_plots.py; IDL phangs_cube_show.pro
     l. 1797-1868), issue #29.
 
-    As in the original: max(round(N / 1e3), 10) bins, N the number of
-    map pixels including NaN (#37); the inner quarter one pixel short
-    (#37); y label '% pixels' for fractions (#37). The original makes
-    it right after noisehisto in the same try block; here it is its
-    own check.
+    As in the original: max(round(N / 1e3), 10) bins. Fixed (issue
+    #37): N is the number of finite map pixels (the original counts
+    the NaN pixels); the inner quarter includes its last column and
+    row; the y label is 'Fraction of pixels' (original: '% pixels');
+    the x label is the noise unit, as in noisehisto. The original
+    makes it right after noisehisto in the same try block; here it is
+    its own check.
 
     Args: see plot_cube_show_datahisto (no zoom).
 
