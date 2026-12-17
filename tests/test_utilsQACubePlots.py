@@ -721,7 +721,17 @@ def test_open_qa_cube_reads_channels(tmp_path, kind):
             assert isinstance(plane, np.ndarray) and not isinstance(plane, np.memmap)
             np.testing.assert_array_equal(plane, expected[ichan])
         np.testing.assert_array_equal(np.asarray(data[0:2, 1]), expected[0:2, 1])
-        # Only sections were read, never the whole array
+        # Only sections were read, never the whole array. _data_loaded
+        # is a private astropy attribute (True once hdu.data has been
+        # read); it is the only way to see that hdu.data was never
+        # touched. If astropy renames it, this line fails with an
+        # AttributeError: replace it with the new name, don't drop it.
+        assert not data._hdu._data_loaded
+        # The reader is not an array: converting it raises
+        with pytest.raises(TypeError, match="not an array"):
+            np.asarray(data)
+        with pytest.raises(TypeError, match="not an array"):
+            np.nanmedian(data)
         assert not data._hdu._data_loaded
     if kind == "scaled_int16":
         np.testing.assert_allclose(expected[1, 0, :3], [20.0, 20.5, 21.0])

@@ -60,6 +60,11 @@ class _ChannelReader(object):
     (reader[ichan], or any other slice) reads only the requested part
     from disk, with BSCALE/BZERO applied, and returns a numpy array.
     shape and ndim come from the header, so they don't touch the data.
+
+    It is not an array: converting it to one (np.asarray(reader), or a
+    numpy function on the whole reader such as np.nanmedian(reader))
+    raises a TypeError, instead of quietly reading the whole cube
+    channel by channel into memory, which is what issue #52 avoids.
     """
 
     def __init__(self, hdu, shape):
@@ -72,6 +77,10 @@ class _ChannelReader(object):
 
     def __len__(self):
         return self.shape[0]
+
+    def __array__(self, dtype=None, copy=None):
+        raise TypeError("The QA cube reader is not an array: read channels with "
+                        "data[ichan] (issue #52), not the whole cube.")
 
 
 @contextlib.contextmanager
