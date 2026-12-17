@@ -31,6 +31,26 @@ resolution, e.g. ``derived/ngc1097_12m+7m+tp_co21_1as_prior_broad_mom0/``),
 so that the QA of different derivation contexts doesn't overwrite itself.
 The imaging and postprocess stages don't use it.
 
+The imaging and postprocessed cubes also get the "cube_show" plots of
+Annie Hughes' IDL ``phangs_cube_show.pro`` (via Daizhong Liu's port), so far
+the histograms of the data, residual (imaging only), noise and
+channel-averaged noise cubes. They use the derived noise cube (put on the
+grid and in the unit of the cube) and a mask (the clean mask for the
+imaging cube if it exists, else the derived strict mask, else the broad
+mask). Their statistics are computed once per cube, reading one channel at
+a time. For very large cubes, the whole-cube median, robust rms and the
+percentiles that set the histogram ranges come from an evenly spread
+sample of at most 2e7 values per set; all other values, the histogram
+counts included, are exact. The sampling is written in the metadata of
+each table.
+
+The noise of the cube_show plots is the derived noise cube, which is made
+from the primary-beam corrected cube. At the imaging stage the data cube is
+not primary-beam corrected, so towards the edge of the field the noise is
+larger than in the data by 1/pb, as in the original package. The noise
+plots need the derived products: if the QA is run before the derived stage,
+they are skipped and ``rms0`` is NaN.
+
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
 ``overwrite=False``, plots that already exist are kept and recorded as
