@@ -169,10 +169,11 @@ def test_loop_qa_missing_inputs(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_all=True)
 
-    assert [r["stage"] for r in results] == ["imaging", "postprocess", "derived"]
+    assert [r["stage"] for r in results] == ["ms", "imaging", "postprocess", "derived"]
     for r in results:
         assert r["status"] == "skipped"
         assert r["reason"].startswith("missing input")
+    assert results[0]["ms_name"] == "testgal_test_proj_C1_1"
 
 
 def test_loop_qa_twice_resets_results(key_handler):
@@ -996,3 +997,74 @@ def test_cube_report_inputs_from_keys(key_handler):
         kw = qa._cube_report_check_kwargs(stage="postprocess", target=_TARGET,
                                           fname_dict=fname_dict, associated_files={})
         assert kw["spectra"] == {"mask_file": expected}
+
+
+def _write_test_ms(key_handler, tmp_path, monkeypatch):
+    """The ms_key's MS (missing.ms in ms_root) as a fake MS read without CASA; returns its path."""
+
+    from phangsPipeline import utilsQAMS
+    from . import qa_ms_fakes
+
+    path = qa_ms_fakes.write_fake_ms_dir(key_handler._ms_roots[0] + "missing.ms")
+    monkeypatch.setattr(utilsQAMS, "table_factory",
+                        qa_ms_fakes.casatools_factory(qa_ms_fakes.make_fake_ms(), path))
+    return path
+
+
+def test_loop_qa_ms(key_handler, tmp_path, monkeypatch):
+    """The ms stage runs the MS checks on each input MS of the ms_key (#53-#57)."""
+
+    pytest.importorskip("matplotlib")
+
+    _write_test_ms(key_handler, tmp_path, monkeypatch)
+
+    results = _qa_handler(key_handler).loop_qa(do_ms=True)
+
+    assert [(r["check"], r["status"]) for r in results] == [
+        ("ms_info", "done"), ("uv_coverage", "done"), ("field_coverage", "done"),
+        ("spw_coverage", "done"), ("baseline_distribution", "done")]
+    for r in results:
+        assert r["stage"] == "ms"
+        assert r["target"] == _TARGET
+        assert r["config"] == "C1"
+        assert r["ms_name"] == "testgal_test_proj_C1_1"
+
+    outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
+                          "ms", "testgal_test_proj_C1_1")
+    assert results[0]["outfile"] == os.path.join(outdir, "ms_info.ecsv")
+    for check in ["uv_coverage", "field_coverage", "spw_coverage", "baseline_distribution"]:
+        assert os.path.isfile(os.path.join(outdir, check + ".png"))
+        assert os.path.isfile(os.path.join(outdir, check + ".ecsv"))
+    assert Table.read(os.path.join(outdir, "ms_info.ecsv")).meta["info"]["num_rows"] == 50
+
+    # overwrite=False keeps them all
+    results = _qa_handler(key_handler).loop_qa(do_ms=True, overwrite=False)
+    assert [r["status"] for r in results] == ["skipped"] * 5
+    assert all(r["reason"].startswith("output exists") for r in results)
+
+
+def test_loop_qa_ms_without_casa(key_handler, tmp_path, monkeypatch):
+    """Without CASA the MS checks are recorded as skipped, with the reason."""
+
+    from phangsPipeline import handlerQA, utilsQAMS
+
+    fakes_path = _write_test_ms(key_handler, tmp_path, monkeypatch)
+    assert os.path.isdir(fakes_path)
+    monkeypatch.setattr(utilsQAMS, "table_factory", None)
+    monkeypatch.setattr(handlerQA, "is_casa_installed", lambda: False)
+
+    results = _qa_handler(key_handler).loop_qa(do_ms=True)
+
+    assert [(r["stage"], r["check"], r["status"]) for r in results] == [("ms", "all", "skipped")]
+    assert results[0]["reason"].startswith("casatools not available")
+
+
+def test_loop_qa_ms_dry_run(key_handler, tmp_path, monkeypatch):
+    """A dry run records each MS check as skipped and reads nothing."""
+
+    _write_test_ms(key_handler, tmp_path, monkeypatch)
+
+    results = _qa_handler(key_handler, dry_run=True).loop_qa(do_ms=True)
+
+    assert [r["status"] for r in results] == ["skipped"] * 5
+    assert all(r["reason"] == "dry run" for r in results)

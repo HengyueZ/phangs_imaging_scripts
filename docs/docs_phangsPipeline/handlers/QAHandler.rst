@@ -101,6 +101,16 @@ primary beam of a postprocessed cube cannot be read with the cube). The
 original's errors in these products are fixed (issues #62 to #64; see the module
 ``utilsQACubeReport``).
 
+The input measurement sets listed in the ms key are checked too
+(``do_ms``, included in ``do_all``): for each one, its metadata and
+statistics (``ms_info.ecsv``: spectral windows, fields, antennas, baselines,
+observations, uv distances) and four plots, the uv coverage, the field
+coverage, the spectral window coverage and the baseline distribution, in
+``ms/{target}_{project}_{array_tag}_{obsnum}/``. These checks read the MS
+with casatools; without CASA they are recorded as skipped. As for the other
+plots, they follow the original package, including its known bugs (issue
+#58).
+
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
 ``overwrite=False``, plots that already exist are kept and recorded as
