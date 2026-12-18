@@ -959,8 +959,9 @@ def test_cube_report_inputs_from_keys(key_handler):
     """spectra and quality_metrics get the files of the original's
     search from the keys (issues #60, #61): imaging, the residual, clean
     mask and pb next to the cube and the derived noise cube; postprocess,
-    the pb and the imaging cube of the same config, and no mask for the
-    spectra (the original never finds it). Missing files are ''."""
+    the pb and the imaging cube of the same config, and for the spectra
+    the derived strict mask, else the broad mask (#63; the original never
+    finds a mask). Missing files are ''."""
 
     qa = _qa_handler(key_handler)
     fname_dict = qa._fname_dict(target=_TARGET, config=_CONFIG, product=_PRODUCT)
@@ -984,6 +985,14 @@ def test_cube_report_inputs_from_keys(key_handler):
 
     kw = qa._cube_report_check_kwargs(stage="postprocess", target=_TARGET, fname_dict=fname_dict,
                                       associated_files={"pb": "/nonexistent_pb.fits"})
-    assert "spectra" not in kw
+    assert kw["spectra"] == {"mask_file": ""}
     assert kw["quality_metrics"] == {
         "pb_file": "", "imaging_file": os.path.join(imaging_dir, fname_dict["imaging_cube"])}
+
+    broad = os.path.join(derived_dir, fname_dict["derived_broadmask"])
+    strict = os.path.join(derived_dir, fname_dict["derived_strictmask"])
+    for f, expected in [(broad, broad), (strict, strict)]:
+        write_test_cube(f)
+        kw = qa._cube_report_check_kwargs(stage="postprocess", target=_TARGET,
+                                          fname_dict=fname_dict, associated_files={})
+        assert kw["spectra"] == {"mask_file": expected}

@@ -63,29 +63,39 @@ they are skipped and ``rms0`` is NaN.
 
 Each imaging and postprocessed cube also gets the products of the original
 package's interactive report: one image per channel (``channel_images/``,
-with one table listing them), the spectra of the cube (sum of the pixel
-values per channel, in total, inside and outside the clean mask and of the
-residual, imaging only; ``spectra.png`` and ``spectra.ecsv``), and its
-quality metrics (``quality_metrics.ecsv``, no plot). For an imaging cube
-these are the statistics of the cube and of its residual, clean mask,
-primary beam and noise cube; with a mask on the cube's grid the sums of the
-cube inside and outside the mask (``flux_inside_mask``,
-``flux_outside_mask``), ``masked_fraction`` and, if any pixel is masked,
+with one table listing them; velocity from the spectral WCS, colour bar in
+BUNIT), the spectra of the cube (sum of the pixel values per channel in
+BUNIT, NaN for a channel without finite values, in total, inside and
+outside the mask and of the residual; the mask is the clean mask for the
+imaging cubes and the derived strict mask, else the broad mask, for the
+postprocessed cubes; the residual is for the imaging cubes only;
+``spectra.png`` and ``spectra.ecsv``), and its quality metrics
+(``quality_metrics.ecsv``, no plot). For an imaging cube these are the
+statistics of the cube and of its residual, clean mask, primary beam and
+noise cube; with a mask on the cube's grid the sums of the pixel values
+inside and outside the mask (``sum_inside_mask``, ``sum_outside_mask``),
+``masked_fraction`` (of the field of view) and, if any pixel is masked,
 ``rms_in_mask``; with a primary beam on the cube's grid the largest
-primary-beam correction (``max_pb_correction``). For a postprocessed cube
-they are the statistics of the cube and of its primary beam,
-``max_pb_correction`` and ``flux_pb_corrected`` (the sum of cube times
-primary beam), and the statistics of the parent imaging cube of the same
-configuration, but only if it has the cube's shape, as in the original:
-postprocessed cubes are trimmed, and ``+tp`` configurations have no imaging
-cube of that name, so this row is in practice not made (the stages will be
-compared by the postprocess checks). Each derived map gets its
-``quality_metrics.ecsv`` too; for a mask also ``mask_coverage`` and
-``n_masked_pixels``. An associated file that cannot be read drops only
-what needs it (logged, and noted in the ``sampling`` metadata). These
-follow the original, including its known errors (e.g. the velocities in
-the channel image titles), which are listed in the module
-``utilsQACubeReport`` and will be fixed separately.
+primary-beam correction (``max_pb_correction``); with a residual
+``rms_residual`` and ``peak_snr``. For a postprocessed cube they are the
+statistics of the cube and of its primary beam, ``max_pb_correction`` and
+``sum_times_pb`` (the sum of cube times primary beam), and the statistics
+of the parent imaging cube of the same configuration, but only if it has
+the cube's shape, as in the original: postprocessed cubes are trimmed, and
+``+tp`` configurations have no imaging cube of that name, so this row is in
+practice not made (the stages will be compared by the postprocess checks).
+Each derived map gets its ``quality_metrics.ecsv`` too (the statistics of
+every channel of a cube; for a mask also ``mask_coverage``, the fraction of
+the field of view with at least one masked channel, ``n_masked_pixels`` and
+``n_fov_pixels``; the product type is in the metadata). A set without
+finite values has ``n_valid`` 0 and NaN statistics; its ``n_total``,
+``n_nan`` and percentiles are left empty, as in the original. An
+associated file that cannot be read drops only what needs it (logged, and
+noted in the ``sampling`` metadata: under the file's name, under
+``<name>_shape`` for a failed shape check, or under ``sum_times_pb`` if the
+primary beam of a postprocessed cube cannot be read with the cube). The
+original's errors in these products are fixed (issues #62 to #64; see the module
+``utilsQACubeReport``).
 
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
