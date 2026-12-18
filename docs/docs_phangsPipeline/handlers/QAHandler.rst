@@ -51,6 +51,18 @@ larger than in the data by 1/pb, as in the original package. The noise
 plots need the derived products: if the QA is run before the derived stage,
 they are skipped and ``rms0`` is NaN.
 
+Some bugs of the original package are fixed (issue #37), so these plots
+differ from the original's: the inner quarter of the field includes its
+last row and column, as in the IDL code; the number of histogram bins
+counts only the finite values, not the NaN pixels; the green curve of the
+residual histogram is the data cube outside the mask ("Signal-free Cube",
+as in the IDL code) and the legend colours match the curves; the y axes are
+labelled "Fraction of pixels". If the noise cube can't be converted to the
+unit of the data cube, the noise plots are labelled with the noise unit and
+a note is written in the table metadata. A noise cube or mask with the same
+shape as the data cube but a different WCS is used as it is, as in the
+original, with a note.
+
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
 ``overwrite=False``, plots that already exist are kept and recorded as
