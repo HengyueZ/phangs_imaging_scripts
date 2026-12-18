@@ -67,6 +67,7 @@ from . import utilsFilenames
 from . import utilsQA
 from . import utilsQAChannelPanels
 from . import utilsQACubePlots
+from . import utilsQACubeReport
 from . import utilsQACubeShow
 from . import utilsQACubeShowPlots
 from . import utilsQAMapPlots
@@ -116,6 +117,9 @@ QA_CHECKS = {
         ('Plot_diagnostic_info_rms_noise_per_channel', utilsQAChannelPanels.plot_diagnostic_info_rms_noise_per_channel),  # issue #36
         ('Plot_diagnostic_info_masked_areal_fraction', utilsQAChannelPanels.plot_diagnostic_info_masked_areal_fraction),  # issue #36
         ('Plot_diagnostic_info_max_pbcorr', utilsQAChannelPanels.plot_diagnostic_info_max_pbcorr),  # issue #36
+        ('channel_images', utilsQACubeReport.plot_channel_images),  # issue #59
+        ('spectra', utilsQACubeReport.plot_spectra),  # issue #60
+        ('quality_metrics', utilsQACubeReport.write_quality_metrics),  # issue #61
         ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'postprocess': [
@@ -141,6 +145,9 @@ QA_CHECKS = {
         ('Plot_diagnostic_info_rms_noise_per_channel', utilsQAChannelPanels.plot_diagnostic_info_rms_noise_per_channel),  # issue #36
         ('Plot_diagnostic_info_masked_areal_fraction', utilsQAChannelPanels.plot_diagnostic_info_masked_areal_fraction),  # issue #36
         ('Plot_diagnostic_info_max_pbcorr', utilsQAChannelPanels.plot_diagnostic_info_max_pbcorr),  # issue #36
+        ('channel_images', utilsQACubeReport.plot_channel_images),  # issue #59
+        ('spectra', utilsQACubeReport.plot_spectra),  # issue #60
+        ('quality_metrics', utilsQACubeReport.write_quality_metrics),  # issue #61
         ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'derived': [
@@ -152,6 +159,7 @@ QA_CHECKS = {
         ('image', utilsQAMapPlots.plot_derived_image),  # issue #20
         ('histogram', utilsQAMapPlots.plot_derived_histogram),  # issue #21
         ('derived_summary', utilsQAMapPlots.plot_derived_summary),  # issue #22
+        ('quality_metrics', utilsQACubeReport.write_quality_metrics),  # issue #61
     ],
 }
 
@@ -172,18 +180,39 @@ CUBE_SHOW_CHECKS += ['Plot_diagnostic_info_' + t for t in [
     'masked_areal_fraction', 'max_pbcorr']]
 
 
-class _FailedCubeShowInputs(object):
+# The checks that write a set of PNGs in the sub-directory
+# {outfile_root}/ and one table listing them, not {outfile_root}.png
+
+PNG_SET_CHECKS = ['cube_show_channel_maps', 'imaging_cube_and_mask', 'postprocess_cubes']
+
+
+def _raise_input_error(error, check_name=None):
     """
-    Given to the cube_show checks instead of a CubeShowData when their
-    inputs could not be chosen: any use raises the original error, so
-    each check is recorded as failed with the reason.
+    The function run instead of a QA check whose inputs could not be
+    chosen (check_kwargs holds the error, see
+    QAHandler._check_kwargs_or_error): it raises, so the check is
+    recorded as failed with the reason and the other checks still run.
+    Existing output is checked first, as the check itself would do:
+    with overwrite=False and the output there, the check is skipped
+    ("output exists"), not failed (review of #69). quality_metrics
+    writes only a table, so for it the table alone counts; the checks
+    that write a set of PNGs in a sub-directory (PNG_SET_CHECKS) use
+    the rule of the checks themselves (utilsQA.check_existing_qa_png_set).
     """
 
-    def __init__(self, error):
-        self._error = error
+    def check(**kwargs):
+        outfile_root = kwargs.get('outfile_root')
+        overwrite = kwargs.get('overwrite', True)
+        if check_name == 'quality_metrics':
+            utilsQACubeReport.check_existing_qa_table(outfile_root=outfile_root,
+                                                      overwrite=overwrite)
+        elif check_name in PNG_SET_CHECKS:
+            utilsQA.check_existing_qa_png_set(outfile_root=outfile_root, overwrite=overwrite)
+        else:
+            utilsQA.check_existing_qa_output(outfile_root=outfile_root, overwrite=overwrite)
+        raise RuntimeError("inputs could not be chosen: " + repr(error))
 
-    def __getattr__(self, name):
-        raise RuntimeError("cube_show inputs could not be chosen: " + repr(self._error))
+    return (check)
 
 
 class QAHandler(handlerTemplate.HandlerTemplate):
@@ -794,7 +823,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         on one derived map, named by derived_map); the functions are
         still called with the stage. check_kwargs (check name -> dict)
         gives extra keyword arguments to some checks (e.g. the
-        associated files of the summary).
+        associated files of the summary), or the error raised while
+        choosing them, which fails that check only.
         """
 
         if checks is None:
@@ -811,7 +841,10 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             if stage == 'derived':
                 function_kwargs['res_tag'] = res_tag
             if check_kwargs is not None and check in check_kwargs:
-                function_kwargs.update(check_kwargs[check])
+                if isinstance(check_kwargs[check], Exception):
+                    function = _raise_input_error(check_kwargs[check], check)
+                else:
+                    function_kwargs.update(check_kwargs[check])
 
             self._run_qa_check(
                 stage=stage, target=target, config=config, product=product,
@@ -892,19 +925,19 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         return (outdir)
 
-    def _cube_show_check_kwargs_or_error(self, **kwargs):
+    def _check_kwargs_or_error(self, get_kwargs, checks, **kwargs):
         """
-        _cube_show_check_kwargs, but an error while choosing the
-        inputs doesn't stop the other checks of the stage: each
-        cube_show check then gets an input that raises the error, so
-        it is recorded as failed with the reason (review of #67).
+        get_kwargs(**kwargs), the keyword arguments of some checks,
+        but an error while choosing them doesn't stop the other
+        checks of the stage: each of the given checks then gets the
+        error instead, and _run_qa_checks records it as failed with
+        the reason (review of #67).
         """
         try:
-            return (self._cube_show_check_kwargs(**kwargs))
+            return (get_kwargs(**kwargs))
         except Exception as e:
-            logger.exception("Could not choose the cube_show inputs.")
-            failed = _FailedCubeShowInputs(e)
-            return ({check: {'cube_show': failed} for check in CUBE_SHOW_CHECKS})
+            logger.exception("Could not choose the inputs of " + ", ".join(checks) + ".")
+            return ({check: e for check in checks})
 
     def _cube_show_check_kwargs(
             self,
@@ -968,6 +1001,57 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         return ({check: {'cube_show': cube_show} for check in CUBE_SHOW_CHECKS})
 
+    def _cube_report_check_kwargs(
+            self,
+            stage=None,
+            target=None,
+            fname_dict=None,
+            associated_files=None,
+    ):
+        """
+        Keyword arguments of the spectra and quality_metrics checks
+        (issues #60, #61): the files the original finds by a search,
+        from the keys instead (issue #15).
+
+        Imaging: the residual, clean mask and pb next to the cube, and
+        the derived noise cube of the same target, config and product
+        (the original's find_noise_cube looks for
+        {cube name}_noise.fits in the derived directories).
+        Postprocess: the pb next to the cube, and the imaging cube of
+        the same config (the original's parent imaging cube,
+        find_parent_imaging_cube); no mask for the spectra, which the
+        original never finds for this stage (see
+        utilsQACubeReport.plot_spectra). Missing files are passed as
+        '' and left out, as in the original.
+        """
+
+        def _existing(fname):
+            return (fname if fname and os.path.isfile(fname) else '')
+
+        if stage == 'imaging':
+            noise_file = ''
+            derived_dir = self._kh.get_derived_dir_for_target(target=target, changeto=False)
+            if derived_dir is not None:
+                noise_file = os.path.abspath(derived_dir) + '/' + fname_dict['derived_noise']
+            return ({
+                'spectra': {'mask_file': _existing(associated_files.get('mask')),
+                            'residual_file': _existing(associated_files.get('residual'))},
+                'quality_metrics': {
+                    'residual_file': _existing(associated_files.get('residual')),
+                    'mask_file': _existing(associated_files.get('mask')),
+                    'pb_file': _existing(associated_files.get('pb')),
+                    'noise_file': _existing(noise_file)},
+            })
+
+        imaging_cube = ''
+        imaging_dir = self._kh.get_imaging_dir_for_target(target=target, changeto=False)
+        if imaging_dir is not None:
+            imaging_cube = os.path.abspath(imaging_dir) + '/' + fname_dict['imaging_cube']
+        return ({
+            'quality_metrics': {'pb_file': _existing(associated_files.get('pb')),
+                                'imaging_file': _existing(imaging_cube)},
+        })
+
     def task_qa_imaging(
             self,
             target=None,
@@ -1023,11 +1107,16 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         # Run the QA checks of this stage (QA_CHECKS)
 
         infile = os.path.abspath(indir) + '/' + input_file
-        check_kwargs = self._cube_show_check_kwargs_or_error(
+        check_kwargs = self._check_kwargs_or_error(
+            self._cube_show_check_kwargs, CUBE_SHOW_CHECKS,
             stage=stage, target=target, config=config, product=product,
             infile=infile, fname_dict=fname_dict,
             associated_files=associated_files)
         check_kwargs['summary'] = {'associated_files': associated_files}
+        check_kwargs.update(self._check_kwargs_or_error(
+            self._cube_report_check_kwargs, ['spectra', 'quality_metrics'],
+            stage=stage, target=target, fname_dict=fname_dict,
+            associated_files=associated_files))
 
         self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,
@@ -1077,11 +1166,16 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         # Run the QA checks of this stage (QA_CHECKS)
 
         infile = os.path.abspath(indir) + '/' + input_file
-        check_kwargs = self._cube_show_check_kwargs_or_error(
+        check_kwargs = self._check_kwargs_or_error(
+            self._cube_show_check_kwargs, CUBE_SHOW_CHECKS,
             stage=stage, target=target, config=config, product=product,
             infile=infile, fname_dict=fname_dict,
             associated_files=associated_files)
         check_kwargs['summary'] = {'associated_files': associated_files}
+        check_kwargs.update(self._check_kwargs_or_error(
+            self._cube_report_check_kwargs, ['quality_metrics'],
+            stage=stage, target=target, fname_dict=fname_dict,
+            associated_files=associated_files))
 
         self._run_qa_checks(
             stage=stage, target=target, config=config, product=product,

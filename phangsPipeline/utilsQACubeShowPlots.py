@@ -1212,16 +1212,7 @@ def plot_cube_show_channel_maps(
     table_file = outfile_root + '.ecsv'
     png_dir = outfile_root
 
-    if not overwrite and os.path.isfile(table_file):
-        try:
-            old = Table.read(table_file, format='ascii.ecsv')
-            if all(os.path.isfile(os.path.join(png_dir, f)) for f in old['png_file']):
-                raise utilsQA.QACheckSkipped(
-                    "output exists: " + table_file + " (use overwrite=True to remake it)")
-        except utilsQA.QACheckSkipped:
-            raise
-        except Exception:
-            pass
+    utilsQA.check_existing_qa_png_set(outfile_root=outfile_root, overwrite=overwrite)
 
     files = dict(noise_file=noise_file, mask_file=mask_file,
                  residual_file=residual_file, pb_file=pb_file)

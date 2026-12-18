@@ -480,15 +480,7 @@ def plot_channel_panels(
     png_dir = outfile_root
     stage = _stage_of(stage)
 
-    if not overwrite and os.path.isfile(table_file):
-        try:
-            old = Table.read(table_file, format='ascii.ecsv')
-            exists = all(os.path.isfile(os.path.join(png_dir, f)) for f in old['png_file'])
-        except Exception:
-            exists = False
-        if exists:
-            raise utilsQA.QACheckSkipped(
-                "output exists: " + table_file + " (use overwrite=True to remake it)")
+    utilsQA.check_existing_qa_png_set(outfile_root=outfile_root, overwrite=overwrite)
 
     files = dict(noise_file=noise_file, mask_file=mask_file,
                  residual_file=residual_file, pb_file=pb_file)

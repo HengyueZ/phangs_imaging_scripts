@@ -61,11 +61,39 @@ larger than in the data by 1/pb, as in the original package. The noise
 plots need the derived products: if the QA is run before the derived stage,
 they are skipped and ``rms0`` is NaN.
 
+Each imaging and postprocessed cube also gets the products of the original
+package's interactive report: one image per channel (``channel_images/``,
+with one table listing them), the spectra of the cube (sum of the pixel
+values per channel, in total, inside and outside the clean mask and of the
+residual, imaging only; ``spectra.png`` and ``spectra.ecsv``), and its
+quality metrics (``quality_metrics.ecsv``, no plot). For an imaging cube
+these are the statistics of the cube and of its residual, clean mask,
+primary beam and noise cube; with a mask on the cube's grid the sums of the
+cube inside and outside the mask (``flux_inside_mask``,
+``flux_outside_mask``), ``masked_fraction`` and, if any pixel is masked,
+``rms_in_mask``; with a primary beam on the cube's grid the largest
+primary-beam correction (``max_pb_correction``). For a postprocessed cube
+they are the statistics of the cube and of its primary beam,
+``max_pb_correction`` and ``flux_pb_corrected`` (the sum of cube times
+primary beam), and the statistics of the parent imaging cube of the same
+configuration, but only if it has the cube's shape, as in the original:
+postprocessed cubes are trimmed, and ``+tp`` configurations have no imaging
+cube of that name, so this row is in practice not made (the stages will be
+compared by the postprocess checks). Each derived map gets its
+``quality_metrics.ecsv`` too; for a mask also ``mask_coverage`` and
+``n_masked_pixels``. An associated file that cannot be read drops only
+what needs it (logged, and noted in the ``sampling`` metadata). These
+follow the original, including its known errors (e.g. the velocities in
+the channel image titles), which are listed in the module
+``utilsQACubeReport`` and will be fixed separately.
+
 Existing plots are remade by default (``overwrite=True``), because the QA
 is usually re-run after the products have changed. With
 ``overwrite=False``, plots that already exist are kept and recorded as
 skipped ("output exists"), even if the products have changed since, so
-``overwrite`` must be ``True`` to replace older plots.
+``overwrite`` must be ``True`` to replace older plots. This holds also when
+the inputs of a check can no longer be chosen: its existing output is kept
+and the check skipped; without output it is recorded as failed.
 
 .. autofunction:: phangsPipeline.QAHandler.loop_qa
     :noindex:
