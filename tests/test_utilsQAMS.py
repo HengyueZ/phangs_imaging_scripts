@@ -228,6 +228,107 @@ def test_read_errors_fail_the_checks_that_need_them(fake_ms, tmp_path):
             infile=path, outfile_root=out + check, ms_data=ms_data))
 
 
+def test_no_primary_beam_fails_only_field_coverage(fake_ms, tmp_path):
+    """A dish diameter of 0 gives no primary beam: only field_coverage fails, not all five checks (review of #71)."""
+
+    pytest.importorskip("matplotlib")
+
+    path, ms = fake_ms()
+    ms["ANTENNA"]["DISH_DIAMETER"] = np.zeros_like(ms["ANTENNA"]["DISH_DIAMETER"])
+    ms_data = utilsQAMS.MSData(path)
+    out = str(tmp_path / "qa") + "/"
+
+    assert "primary_beam" not in ms_data.info
+    with pytest.raises(RuntimeError, match="no frequency or dish diameter"):
+        utilsQAMS.plot_field_coverage(infile=path, outfile_root=out + "field", ms_data=ms_data)
+    assert os.path.isfile(utilsQAMS.write_ms_info(infile=path, outfile_root=out + "ms_info",
+                                                  ms_data=ms_data))
+    for check in ["uv_coverage", "spw_coverage", "baseline_distribution"]:
+        assert os.path.isfile(getattr(utilsQAMS, "plot_" + check)(
+            infile=path, outfile_root=out + check, ms_data=ms_data))
+
+
+def test_failed_read_is_not_repeated(tmp_path, monkeypatch):
+    """A read that raised is kept and raised again, not repeated by every check (review of #71)."""
+
+    calls = []
+
+    def failing_read(infile):
+        calls.append(infile)
+        raise IOError("cannot open " + infile)
+
+    monkeypatch.setattr(utilsQAMS, "read_ms", failing_read)
+    ms_data = utilsQAMS.MSData(str(tmp_path / "x.ms"))
+
+    for _ in range(3):
+        with pytest.raises(IOError, match="cannot open"):
+            ms_data.info
+    assert len(calls) == 1
+
+
+def test_main_table_closed_when_reading_fails(tmp_path, monkeypatch):
+    """The main table is closed, and the read finishes, when its row count can't be read (review of #71)."""
+
+    ms = fakes.make_fake_ms()
+    path = fakes.write_fake_ms_dir(str(tmp_path / "x.ms"))
+    opened, closed = [], []
+
+    class Tool(fakes.FakeCasatoolsTool):
+        def open(self, p, nomodify=True):
+            super().open(p, nomodify)
+            opened.append(self._name)
+
+        def nrows(self):
+            if self._name == "MAIN":
+                raise RuntimeError("table is locked")
+            return super().nrows()
+
+        def close(self):
+            closed.append(self._name)
+            super().close()
+
+    monkeypatch.setattr(utilsQAMS, "table_factory",
+                        lambda p: utilsQAMS.CasacoreOrderTable(p, tb=Tool(ms, path)))
+
+    info, _, _ = utilsQAMS.read_ms(path)
+
+    assert "main" in info["read_errors"]
+    assert "num_rows" in info["read_errors"]
+    assert opened.count("MAIN") == closed.count("MAIN") == 1
+
+
+def test_uv_coverage_without_valid_frequency(fake_ms, tmp_path):
+    """No cross-correlation row with a valid frequency fails with the reason, not a KeyError (review of #71)."""
+
+    pytest.importorskip("matplotlib")
+
+    path, ms = fake_ms()
+    ms["MAIN"]["DATA_DESC_ID"] = np.full_like(ms["MAIN"]["DATA_DESC_ID"], 99)
+
+    with pytest.raises(RuntimeError, match="no uv points with a valid frequency"):
+        utilsQAMS.plot_uv_coverage(infile=path, outfile_root=str(tmp_path / "uv"))
+
+
+def test_plot_closes_its_figure_on_error(fake_ms, tmp_path, monkeypatch):
+    """A plot that fails before saving closes its figure (review of #71)."""
+
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+
+    path, _ = fake_ms()
+
+    def failing_save(**kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(utilsQA, "save_qa_plot", failing_save)
+    before = set(plt.get_fignums())
+
+    for check in ["uv_coverage", "field_coverage", "spw_coverage", "baseline_distribution"]:
+        with pytest.raises(OSError, match="disk full"):
+            getattr(utilsQAMS, "plot_" + check)(infile=path, outfile_root=str(tmp_path / check))
+    assert set(plt.get_fignums()) == before
+
+
 def test_checks_write_plots_and_tables(fake_ms, tmp_path):
     """Every check writes its PNG and ECSV; the MS is read once for all."""
 

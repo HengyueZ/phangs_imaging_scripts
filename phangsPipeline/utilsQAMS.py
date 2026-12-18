@@ -54,6 +54,7 @@ fails the checks that need it. Other differences from the original:
 This module is pure Python except for the reader (casatools).
 """
 
+import functools
 import logging
 import os
 
@@ -321,174 +322,184 @@ def read_ms(ms_path, max_points=MAX_UV_POINTS, seed=UV_SEED, chunk_rows=CHUNK_RO
 
     ms = table(ms_path, readonly=True, ack=False)
 
-    # Spectral windows: each window's own row of CHAN_FREQ and
-    # CHAN_WIDTH (#58)
+    # Everything from here to ms.close() is in a try/finally, so that
+    # an error doesn't leave the table tool (and its lock) open
+    # (review of #71).
+    try:
+        # Spectral windows: each window's own row of CHAN_FREQ and
+        # CHAN_WIDTH (#58)
 
-    def _spw(tb):
-        names = tb.getcol('NAME')
-        num_chans = tb.getcol('NUM_CHAN')
-        total_bandwidths = tb.getcol('TOTAL_BANDWIDTH')
-        ref_frequencies = tb.getcol('REF_FREQUENCY')
-        for i in range(tb.nrows()):
-            chan_freq = np.ravel(tb.getcol('CHAN_FREQ', i, 1)).astype(float)
-            chan_width = np.abs(np.ravel(tb.getcol('CHAN_WIDTH', i, 1)).astype(float))
-            low = float(np.min(chan_freq - chan_width / 2.0))
-            high = float(np.max(chan_freq + chan_width / 2.0))
-            info['spw'].append({
-                'id': i,
-                'name': str(names[i]),
-                'num_channels': int(num_chans[i]),
-                'total_bandwidth': float(total_bandwidths[i]),
-                'ref_frequency': float(ref_frequencies[i]),
-                'freq_min': low,
-                'freq_max': high,
-                'freq_range': high - low,
-                'centre_frequency': (low + high) / 2.0,
-                'channel_width': float(np.mean(chan_width)),
-            })
+        def _spw(tb):
+            names = tb.getcol('NAME')
+            num_chans = tb.getcol('NUM_CHAN')
+            total_bandwidths = tb.getcol('TOTAL_BANDWIDTH')
+            ref_frequencies = tb.getcol('REF_FREQUENCY')
+            for i in range(tb.nrows()):
+                chan_freq = np.ravel(tb.getcol('CHAN_FREQ', i, 1)).astype(float)
+                chan_width = np.abs(np.ravel(tb.getcol('CHAN_WIDTH', i, 1)).astype(float))
+                low = float(np.min(chan_freq - chan_width / 2.0))
+                high = float(np.max(chan_freq + chan_width / 2.0))
+                info['spw'].append({
+                    'id': i,
+                    'name': str(names[i]),
+                    'num_channels': int(num_chans[i]),
+                    'total_bandwidth': float(total_bandwidths[i]),
+                    'ref_frequency': float(ref_frequencies[i]),
+                    'freq_min': low,
+                    'freq_max': high,
+                    'freq_range': high - low,
+                    'centre_frequency': (low + high) / 2.0,
+                    'channel_width': float(np.mean(chan_width)),
+                })
 
-    _try('spw', lambda: _read_subtable(ms, 'SPECTRAL_WINDOW', _spw))
+        _try('spw', lambda: _read_subtable(ms, 'SPECTRAL_WINDOW', _spw))
 
-    # Fields
+        # Fields
 
-    def _field(tb):
-        field_names = tb.getcol('NAME')
-        field_codes = tb.getcol('CODE')
-        phase_dirs = tb.getcol('PHASE_DIR')
-        for i in range(tb.nrows()):
-            phase_dir = np.ravel(phase_dirs[i])
-            ra, dec = float(phase_dir[0]), float(phase_dir[1])
-            info['fields'].append({
-                'id': i, 'name': str(field_names[i]), 'code': str(field_codes[i]),
-                'ra': ra, 'dec': dec,
-                'ra_deg': float(np.degrees(ra)) % 360.0, 'dec_deg': float(np.degrees(dec)),
-            })
+        def _field(tb):
+            field_names = tb.getcol('NAME')
+            field_codes = tb.getcol('CODE')
+            phase_dirs = tb.getcol('PHASE_DIR')
+            for i in range(tb.nrows()):
+                phase_dir = np.ravel(phase_dirs[i])
+                ra, dec = float(phase_dir[0]), float(phase_dir[1])
+                info['fields'].append({
+                    'id': i, 'name': str(field_names[i]), 'code': str(field_codes[i]),
+                    'ra': ra, 'dec': dec,
+                    'ra_deg': float(np.degrees(ra)) % 360.0, 'dec_deg': float(np.degrees(dec)),
+                })
 
-    _try('field', lambda: _read_subtable(ms, 'FIELD', _field))
+        _try('field', lambda: _read_subtable(ms, 'FIELD', _field))
 
-    # Antennas
+        # Antennas
 
-    positions = {}
+        positions = {}
 
-    def _antenna(tb):
-        ant_names = tb.getcol('NAME')
-        ant_stations = tb.getcol('STATION')
-        ant_diameters = tb.getcol('DISH_DIAMETER')
-        ant_positions = tb.getcol('POSITION')
-        for i in range(tb.nrows()):
-            diameter = float(ant_diameters[i])
-            if diameter >= 11.5:
-                ant_type = '12m'
-            elif diameter >= 6.5:
-                ant_type = '7m'
-            else:
-                ant_type = 'other'
-            info['antennas'].append({'id': i, 'name': str(ant_names[i]),
-                                     'station': str(ant_stations[i]),
-                                     'diameter': diameter, 'type': ant_type})
-            positions[i] = np.asarray(ant_positions[i], dtype=float)
-        types = [a['type'] for a in info['antennas']]
-        info['antenna_summary'] = {'total': len(types), 'num_12m': types.count('12m'),
-                                   'num_7m': types.count('7m')}
+        def _antenna(tb):
+            ant_names = tb.getcol('NAME')
+            ant_stations = tb.getcol('STATION')
+            ant_diameters = tb.getcol('DISH_DIAMETER')
+            ant_positions = tb.getcol('POSITION')
+            for i in range(tb.nrows()):
+                diameter = float(ant_diameters[i])
+                if diameter >= 11.5:
+                    ant_type = '12m'
+                elif diameter >= 6.5:
+                    ant_type = '7m'
+                else:
+                    ant_type = 'other'
+                info['antennas'].append({'id': i, 'name': str(ant_names[i]),
+                                         'station': str(ant_stations[i]),
+                                         'diameter': diameter, 'type': ant_type})
+                positions[i] = np.asarray(ant_positions[i], dtype=float)
+            types = [a['type'] for a in info['antennas']]
+            info['antenna_summary'] = {'total': len(types), 'num_12m': types.count('12m'),
+                                       'num_7m': types.count('7m')}
 
-    _try('antenna', lambda: _read_subtable(ms, 'ANTENNA', _antenna))
+        _try('antenna', lambda: _read_subtable(ms, 'ANTENNA', _antenna))
 
-    # Observations
+        # Observations
 
-    def _observation(tb):
-        observers = tb.getcol('OBSERVER')
-        release_dates = tb.getcol('RELEASE_DATE')
-        telescope_names = tb.getcol('TELESCOPE_NAME')
-        time_ranges = tb.getcol('TIME_RANGE')
-        for i in range(tb.nrows()):
-            time_range = np.ravel(time_ranges[i])
-            info['observations'].append({
-                'id': i, 'observer': str(observers[i]),
-                'release_date': float(release_dates[i]),
-                'telescope_name': str(telescope_names[i]),
-                'start_time': float(time_range[0]), 'end_time': float(time_range[1]),
-                'duration_hours': float((time_range[1] - time_range[0]) / 3600.0),
-            })
+        def _observation(tb):
+            observers = tb.getcol('OBSERVER')
+            release_dates = tb.getcol('RELEASE_DATE')
+            telescope_names = tb.getcol('TELESCOPE_NAME')
+            time_ranges = tb.getcol('TIME_RANGE')
+            for i in range(tb.nrows()):
+                time_range = np.ravel(time_ranges[i])
+                info['observations'].append({
+                    'id': i, 'observer': str(observers[i]),
+                    'release_date': float(release_dates[i]),
+                    'telescope_name': str(telescope_names[i]),
+                    'start_time': float(time_range[0]), 'end_time': float(time_range[1]),
+                    'duration_hours': float((time_range[1] - time_range[0]) / 3600.0),
+                })
 
-    _try('observation', lambda: _read_subtable(ms, 'OBSERVATION', _observation))
+        _try('observation', lambda: _read_subtable(ms, 'OBSERVATION', _observation))
 
-    # Data descriptions (DATA_DESC_ID -> spectral window) and states
-    # (STATE_ID -> target or not)
+        # Data descriptions (DATA_DESC_ID -> spectral window) and states
+        # (STATE_ID -> target or not)
 
-    ddid_spw = []
-    _try('data_description', lambda: ddid_spw.extend(
-        int(s) for s in _read_subtable(ms, 'DATA_DESCRIPTION',
-                                       lambda tb: tb.getcol('SPECTRAL_WINDOW_ID'))))
+        ddid_spw = []
+        _try('data_description', lambda: ddid_spw.extend(
+            int(s) for s in _read_subtable(ms, 'DATA_DESCRIPTION',
+                                           lambda tb: tb.getcol('SPECTRAL_WINDOW_ID'))))
 
-    target_states = []
+        target_states = []
 
-    def _state(tb):
-        if tb.nrows() == 0:
-            return
-        modes = tb.getcol('OBS_MODE')
-        target_states.extend(i for i, mode in enumerate(modes) if 'OBSERVE_TARGET' in str(mode))
+        def _state(tb):
+            if tb.nrows() == 0:
+                return
+            modes = tb.getcol('OBS_MODE')
+            target_states.extend(i for i, mode in enumerate(modes) if 'OBSERVE_TARGET' in str(mode))
 
-    _try('state', lambda: _read_subtable(ms, 'STATE', _state))
+        _try('state', lambda: _read_subtable(ms, 'STATE', _state))
 
-    # Frequency of each data description (NaN if unknown)
-    spw_freq = {s['id']: s['centre_frequency'] for s in info['spw']}
-    ddid_freq = np.array([spw_freq.get(spw, np.nan) for spw in ddid_spw] + [np.nan])
+        # Frequency of each data description (NaN if unknown)
+        spw_freq = {s['id']: s['centre_frequency'] for s in info['spw']}
+        ddid_freq = np.array([spw_freq.get(spw, np.nan) for spw in ddid_spw] + [np.nan])
 
-    # One pass over the main table
+        # One pass over the main table
 
-    scan = {}
+        scan = {}
 
-    def _main():
-        nrow = int(ms.nrows())
-        rng = np.random.default_rng(seed)
-        # Rows drawn for the uv sample, twice as many as kept, since
-        # the autocorrelations among them are dropped
-        sample_rows = np.sort(rng.choice(nrow, size=min(nrow, 2 * max_points), replace=False))
-        pairs, ddids, fields, targets = set(), set(), set(), set()
-        uv_m, uv_kl = _RunningStats(), _RunningStats()
-        n_auto = 0
-        sample = {'u': [], 'v': [], 'w': [], 'frequency': []}
-        for start in range(0, nrow, chunk_rows):
-            n = min(chunk_rows, nrow - start)
-            a1 = np.asarray(ms.getcol('ANTENNA1', start, n)).astype(np.int64)
-            a2 = np.asarray(ms.getcol('ANTENNA2', start, n)).astype(np.int64)
-            ddid = np.asarray(ms.getcol('DATA_DESC_ID', start, n)).astype(np.int64)
-            field = np.asarray(ms.getcol('FIELD_ID', start, n)).astype(np.int64)
-            state = np.asarray(ms.getcol('STATE_ID', start, n)).astype(np.int64)
-            # Row first (CasacoreOrderTable): (n, 3)
-            uvw = np.asarray(ms.getcol('UVW', start, n), dtype=float)
+        def _main():
+            nrow = int(ms.nrows())
+            rng = np.random.default_rng(seed)
+            # Rows drawn for the uv sample, twice as many as kept, since
+            # the autocorrelations among them are dropped
+            sample_rows = np.sort(rng.choice(nrow, size=min(nrow, 2 * max_points), replace=False))
+            pairs, ddids, fields, targets = set(), set(), set(), set()
+            uv_m, uv_kl = _RunningStats(), _RunningStats()
+            n_auto = 0
+            sample = {'u': [], 'v': [], 'w': [], 'frequency': []}
+            for start in range(0, nrow, chunk_rows):
+                n = min(chunk_rows, nrow - start)
+                a1 = np.asarray(ms.getcol('ANTENNA1', start, n)).astype(np.int64)
+                a2 = np.asarray(ms.getcol('ANTENNA2', start, n)).astype(np.int64)
+                ddid = np.asarray(ms.getcol('DATA_DESC_ID', start, n)).astype(np.int64)
+                field = np.asarray(ms.getcol('FIELD_ID', start, n)).astype(np.int64)
+                state = np.asarray(ms.getcol('STATE_ID', start, n)).astype(np.int64)
+                # Row first (CasacoreOrderTable): (n, 3)
+                uvw = np.asarray(ms.getcol('UVW', start, n), dtype=float)
 
-            cross = a1 != a2
-            n_auto += int(np.sum(~cross))
-            pairs.update(np.unique(a1[cross] * 100000 + a2[cross]).tolist())
-            ddids.update(np.unique(ddid).tolist())
-            fields.update(np.unique(field).tolist())
-            if len(target_states) > 0:
-                targets.update(np.unique(field[np.isin(state, target_states)]).tolist())
+                cross = a1 != a2
+                n_auto += int(np.sum(~cross))
+                pairs.update(np.unique(a1[cross] * 100000 + a2[cross]).tolist())
+                ddids.update(np.unique(ddid).tolist())
+                fields.update(np.unique(field).tolist())
+                if len(target_states) > 0:
+                    targets.update(np.unique(field[np.isin(state, target_states)]).tolist())
 
-            freq = ddid_freq[np.where((ddid >= 0) & (ddid < len(ddid_spw)), ddid, -1)]
-            dist = np.hypot(uvw[cross, 0], uvw[cross, 1])
-            uv_m.add(dist)
-            uv_kl.add(dist * freq[cross] / C_M_S / 1e3)
+                freq = ddid_freq[np.where((ddid >= 0) & (ddid < len(ddid_spw)), ddid, -1)]
+                dist = np.hypot(uvw[cross, 0], uvw[cross, 1])
+                uv_m.add(dist)
+                uv_kl.add(dist * freq[cross] / C_M_S / 1e3)
 
-            local = sample_rows[(sample_rows >= start) & (sample_rows < start + n)] - start
-            local = local[cross[local]]
-            sample['u'].append(uvw[local, 0])
-            sample['v'].append(uvw[local, 1])
-            sample['w'].append(uvw[local, 2])
-            sample['frequency'].append(freq[local])
+                local = sample_rows[(sample_rows >= start) & (sample_rows < start + n)] - start
+                local = local[cross[local]]
+                sample['u'].append(uvw[local, 0])
+                sample['v'].append(uvw[local, 1])
+                sample['w'].append(uvw[local, 2])
+                sample['frequency'].append(freq[local])
 
-        sample = {k: np.concatenate(v) if len(v) > 0 else np.zeros(0) for k, v in sample.items()}
-        if sample['u'].size > max_points:
-            keep = np.sort(rng.choice(sample['u'].size, size=max_points, replace=False))
-            sample = {k: v[keep] for k, v in sample.items()}
-        scan.update(nrow=nrow, pairs=sorted(pairs), ddids=ddids, fields=fields,
-                    targets=targets, uv_m=uv_m.result(), uv_kl=uv_kl.result(),
-                    n_cross=uv_m.n, n_auto=n_auto, sample=sample)
+            sample = {k: np.concatenate(v) if len(v) > 0 else np.zeros(0) for k, v in sample.items()}
+            if sample['u'].size > max_points:
+                keep = np.sort(rng.choice(sample['u'].size, size=max_points, replace=False))
+                sample = {k: v[keep] for k, v in sample.items()}
+            scan.update(nrow=nrow, pairs=sorted(pairs), ddids=ddids, fields=fields,
+                        targets=targets, uv_m=uv_m.result(), uv_kl=uv_kl.result(),
+                        n_cross=uv_m.n, n_auto=n_auto, sample=sample)
 
-    _try('main', _main)
-    info['num_rows'] = int(ms.nrows())
-    ms.close()
+        _try('main', _main)
+        # The row count from the scan of the main table; ask the table
+        # only if the scan failed
+        if 'nrow' in scan:
+            info['num_rows'] = int(scan['nrow'])
+        else:
+            _try('num_rows', lambda: info.update(num_rows=int(ms.nrows())))
+    finally:
+        ms.close()
 
     # What is in the data
 
@@ -547,15 +558,23 @@ def read_ms(ms_path, max_points=MAX_UV_POINTS, seed=UV_SEED, chunk_rows=CHUNK_RO
     science = _science_spw_ids(info)
     diameters = [a['diameter'] for a in info['antennas'] if a.get('in_data', True)] or \
         [a['diameter'] for a in info['antennas']]
+    # A dish diameter or frequency of 0 or NaN (seen in some simulated
+    # or concatenated MS) gives no primary beam, so only the field
+    # plot, which needs it, fails; before, the ZeroDivisionError
+    # failed all five checks (review of #71).
     if len(science) > 0 and len(diameters) > 0:
         freq = float(np.median([s['centre_frequency'] for s in info['spw'] if s['id'] in science]))
         diameter = float(np.median(diameters))
-        fwhm = PB_FWHM_FACTOR * (C_M_S / freq) / diameter
-        info['primary_beam'] = {
-            'frequency_hz': freq, 'dish_diameter_m': diameter, 'spw_ids': science,
-            'fwhm_arcsec': float(np.degrees(fwhm) * 3600.0),
-            'radius_arcsec': float(np.degrees(fwhm) * 3600.0 / 2.0),
-        }
+        if np.isfinite(freq) and freq > 0 and np.isfinite(diameter) and diameter > 0:
+            fwhm = PB_FWHM_FACTOR * (C_M_S / freq) / diameter
+            info['primary_beam'] = {
+                'frequency_hz': freq, 'dish_diameter_m': diameter, 'spw_ids': science,
+                'fwhm_arcsec': float(np.degrees(fwhm) * 3600.0),
+                'radius_arcsec': float(np.degrees(fwhm) * 3600.0 / 2.0),
+            }
+        else:
+            logger.warning("No primary beam for %s: centre frequency %s Hz, dish diameter %s m"
+                           % (ms_path, freq, diameter))
 
     return (info, _baseline_table(baseline_rows), sample)
 
@@ -586,6 +605,7 @@ class MSData(object):
         self._info = None
         self._baseline_table = None
         self._uv_sample = None
+        self._error = None
 
     @property
     def file_name(self):
@@ -597,8 +617,16 @@ class MSData(object):
         return ('%s_ms' % os.path.splitext(self.file_name)[0])
 
     def _read(self):
+        # A read that raised is not repeated by the next check: the
+        # exception is kept and raised again (review of #71)
+        if self._error is not None:
+            raise self._error
         if self._info is None:
-            self._info, self._baseline_table, self._uv_sample = read_ms(self.infile)
+            try:
+                self._info, self._baseline_table, self._uv_sample = read_ms(self.infile)
+            except Exception as e:
+                self._error = e
+                raise
         if 'error' in self._info:
             raise RuntimeError("Could not read MS %s: %s" % (self.infile, self._info['error']))
 
@@ -697,6 +725,25 @@ def get_ms_qa_info(ms_data):
     return (info, stats)
 
 
+def _close_figures_on_error(function):
+    """
+    Close the figures a plot function opened if it raises before
+    saving, so that a failed check doesn't leak a figure over a long
+    loop_qa run (review of #71).
+    """
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        import matplotlib.pyplot as plt
+        before = set(plt.get_fignums())
+        try:
+            return (function(*args, **kwargs))
+        except BaseException:
+            for num in set(plt.get_fignums()) - before:
+                plt.close(num)
+            raise
+    return (wrapper)
+
+
 def write_ms_info(infile=None, outfile_root=None, stage='ms', overwrite=True, ms_data=None):
     """
     QA check ms_info (#53): the MS info and statistics of the
@@ -749,6 +796,7 @@ def write_ms_info(infile=None, outfile_root=None, stage='ms', overwrite=True, ms
 # Plots (ms_plots.py, fixed in #58)
 ##############################################################
 
+@_close_figures_on_error
 def plot_uv_coverage(infile=None, outfile_root=None, stage='ms', overwrite=True, ms_data=None):
     """
     QA check uv_coverage (#54): the uv points (blue) and their
@@ -778,6 +826,13 @@ def plot_uv_coverage(infile=None, outfile_root=None, stage='ms', overwrite=True,
     if uv_stats['num_cross_rows'] == 0:
         raise utilsQA.QACheckSkipped("no cross-correlation rows in the MS")
 
+    # No cross-correlation row with a valid frequency (e.g. a
+    # DATA_DESC_ID pointing to a spectral window that wasn't read):
+    # fail with the reason, not a KeyError (review of #71)
+    kl = uv_stats['uv_distance_klambda']
+    if 'max' not in kl:
+        raise RuntimeError("no uv points with a valid frequency in " + ms_data.infile)
+
     u_kl = sample['u'] * sample['frequency'] / C_M_S / 1e3
     v_kl = sample['v'] * sample['frequency'] / C_M_S / 1e3
 
@@ -795,7 +850,6 @@ def plot_uv_coverage(infile=None, outfile_root=None, stage='ms', overwrite=True,
     ax.axis('equal')
     ax.legend(loc='upper right', fontsize=8)
 
-    kl = uv_stats['uv_distance_klambda']
     stats_text = 'Points shown: %d of %d\n' % (uv_stats['num_points'], uv_stats['num_cross_rows'])
     stats_text += 'UV max: %.1f kλ\n' % kl['max']
     stats_text += 'UV min: %.1f kλ' % kl['min']
@@ -824,6 +878,7 @@ def plot_uv_coverage(infile=None, outfile_root=None, stage='ms', overwrite=True,
     return (outfile_root + '.png')
 
 
+@_close_figures_on_error
 def plot_field_coverage(infile=None, outfile_root=None, stage='ms', overwrite=True, ms_data=None):
     """
     QA check field_coverage (#55): the pointings of the target fields,
@@ -948,6 +1003,7 @@ def plot_field_coverage(infile=None, outfile_root=None, stage='ms', overwrite=Tr
     return (outfile_root + '.png')
 
 
+@_close_figures_on_error
 def plot_spw_coverage(infile=None, outfile_root=None, stage='ms', overwrite=True, ms_data=None):
     """
     QA check spw_coverage (#56): one bar per spectral window in the
@@ -1022,6 +1078,7 @@ def plot_spw_coverage(infile=None, outfile_root=None, stage='ms', overwrite=True
     return (outfile_root + '.png')
 
 
+@_close_figures_on_error
 def plot_baseline_distribution(infile=None, outfile_root=None, stage='ms', overwrite=True,
                                ms_data=None):
     """
