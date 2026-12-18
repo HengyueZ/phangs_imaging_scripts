@@ -911,15 +911,19 @@ def plot_cube_show_density(
         # Secondary axes: velocity on top, value/RMS0 on the right
         v0, v1 = float(vchans[x0]), float(vchans[x1])
         try:
-            if x1 > x0:
+            # The functions only run in savefig, outside this try (review
+            # of #76): no division by zero or NaN velocities
+            secx = None
+            if x1 > x0 and np.isfinite(v0) and np.isfinite(v1) and v1 != v0:
                 secx = ax.secondary_xaxis(
                     'top',
                     functions=(lambda c: v0 + (c - (x0 + 1)) * (v1 - v0) / (x1 - x0),
                                lambda v: (x0 + 1) + (v - v0) * (x1 - x0) / (v1 - v0)))
-            else:
+            elif x1 <= x0:
                 secx = ax.secondary_xaxis('top')
-            secx.set_xlabel('Velocity [km/s]', fontsize=15)
-            secx.tick_params(labelsize=12)
+            if secx is not None:
+                secx.set_xlabel('Velocity [km/s]', fontsize=15)
+                secx.tick_params(labelsize=12)
         except Exception:
             pass
         if np.isfinite(rms0) and rms0 != 0:
@@ -1086,7 +1090,9 @@ def plot_cube_show_rms_per_channel(
         ax.set_ylabel('RMS in Channel ' + cstr['c1_bunit'], fontsize=15)
         ax.tick_params(labelsize=12)
         v0, v1 = float(vchans[0]), float(vchans[-1])
-        if nchans > 1:
+        # As _velocity_axis (utilsQAChannelPanels): the functions only run
+        # in savefig, outside the try (review of #76)
+        if nchans > 1 and np.isfinite(v0) and np.isfinite(v1) and v1 != v0:
             try:
                 secx = ax.secondary_xaxis(
                     'top',
@@ -1323,7 +1329,9 @@ def plot_cube_show_channel_maps(
     import matplotlib
 
     do_noise = utilsQACubeShow.has_noise(cstr)
-    do_r1 = bool(cs.residual_file)
+    # Whether the residual actually loaded, not just whether a path
+    # was given (review of #76)
+    do_r1 = 'r1_stats' in cstr
     has_mask = bool(cstr['m1_file'])
     immin_c1 = cstr['c1_percentiles'][85]
     immax_c1 = cstr['c1_percentiles'][0.5]

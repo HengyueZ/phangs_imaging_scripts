@@ -770,9 +770,10 @@ def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
                     logger.warning("pb cube %s has shape %s != data %s; ignoring pb"
                                    % (pb_file, pb_shape, ref_shape))
                 else:
-                    inputs.files['pb'] = pb_file
                     _, inputs._pb = inputs._stack.enter_context(
                         utilsQACubePlots.open_qa_cube(infile=pb_file))
+                    # Only once it opened (review of #76)
+                    inputs.files['pb'] = pb_file
             except Exception as e:
                 logger.warning("Could not open pb cube %s: %s" % (pb_file, str(e)))
     except Exception:
@@ -1437,10 +1438,15 @@ def compute_cube_show_second_pass(inputs, cstr):
         if not density_variant_applies(cstr, key, has_residual=inputs.has_residual,
                                        mask=mask, has_mask=inputs.has_mask):
             continue
-        x0, x1, yr = density_spectrum_setup(cstr, key, mask, zoom)
-        dens[name] = {'key': key, 'mask': mask, 'x0': x0, 'x1': x1, 'yrange': yr,
-                      'density': np.zeros((int(x1 - x0 + 1), DENSITY_NBINS),
-                                          dtype=np.float64)}
+        # An error in the setup of one variant fails only that check
+        # (review of #76), as an error while filling it
+        try:
+            x0, x1, yr = density_spectrum_setup(cstr, key, mask, zoom)
+            dens[name] = {'key': key, 'mask': mask, 'x0': x0, 'x1': x1, 'yrange': yr,
+                          'density': np.zeros((int(x1 - x0 + 1), DENSITY_NBINS),
+                                              dtype=np.float64)}
+        except Exception as e:
+            dens[name] = {'key': key, 'mask': mask, 'error': e}
 
     if hists or dens:
         with warnings.catch_warnings():
@@ -1487,6 +1493,8 @@ def compute_cube_show_second_pass(inputs, cstr):
     for key in ('data', 'resid', 'noise', 'avnoise'):
         out[key] = hists[key].result() if key in hists else None
     for d in dens.values():
+        if 'yrange' not in d:
+            continue
         y0, y1 = d['yrange']
         d['ylocations'] = y0 + np.arange(DENSITY_NBINS) * ((y1 - y0) / float(DENSITY_NBINS))
     return ({'histograms': out, 'density': dens})

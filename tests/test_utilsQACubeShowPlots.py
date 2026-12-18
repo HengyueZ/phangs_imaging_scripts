@@ -625,3 +625,78 @@ def test_channel_maps_without_mask(tmp_path):
         row_t1 = t[(t["kind"] == "t1") & (t["chan_index"] == k)][0]
         assert (row["n_finite"] > 0) == (row_t1["n_finite"] > 0) == np.isfinite(c1[k]).any()
     assert os.path.isfile(mask_file)
+
+
+def test_missing_residual_file_not_used(tmp_path):
+    """Review of #76: a residual path whose file is missing is not
+    loaded, and the plots don't ask for r1 statistics (KeyError
+    'r1_percentiles' before)."""
+    from phangsPipeline import utilsQAChannelPanels as qacp
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path, nchan=4, residual=False)
+    files["residual_file"] = str(tmp_path / "missing_residual.fits")
+    files["pb_file"] = ""
+    cube = files["cube_file"]
+    cs = qacsp.CubeShowData(**files)
+    assert "r1_stats" not in cs.stats()
+    out = qacsp.plot_cube_show_channel_maps(infile=cube, outfile_root=str(tmp_path / "maps"),
+                                            stage="imaging", cube_show=cs)
+    t = Table.read(out)
+    assert set(t["kind"]) == {"c1", "s1", "n1"}
+    out = qacp.plot_channel_panels(infile=cube, outfile_root=str(tmp_path / "panels"),
+                                   stage="imaging", cube_show=cs)
+    t = Table.read(out)
+    assert not t.meta["has_residual"]
+    assert not any("residual" in c.lower() for c in t.colnames if "figure" in t[c].meta)
+
+
+@pytest.mark.parametrize("bad", ["equal", "nan"])
+def test_bad_end_velocities_do_not_fail_savefig(cube_show, bad):
+    """Review of #76: the velocity axis functions run only in savefig;
+    equal or NaN end velocities must not fail the density spectra or
+    rms_per_channel."""
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    cs, files, tmp_path = cube_show
+    cstr = cs.stats()
+    v = np.array(cstr["vchans"], dtype=float)
+    if bad == "equal":
+        v[:] = 1000.0
+    else:
+        v[0] = v[-1] = np.nan
+    cstr["vchans"] = v
+    assert qacsp.plot_cube_show_density(infile=files["cube_file"],
+                                        outfile_root=str(tmp_path / "d"), stage="imaging",
+                                        cube_show=cs, variant="c1_stats_per_channel")
+    assert qacsp.plot_cube_show_rms_per_channel(infile=files["cube_file"],
+                                                outfile_root=str(tmp_path / "r"),
+                                                stage="imaging", cube_show=cs)
+
+
+def test_density_setup_error_fails_only_that_variant(tmp_path, monkeypatch):
+    """Review of #76 (optional): an error in the setup of one density
+    spectrum fails that check only, not the histograms of the pass."""
+    from phangsPipeline import utilsQACubeShow as qacs
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path)
+    orig = qacs.density_spectrum_setup
+
+    def broken(cstr, key, mask, zoom):
+        if key == "r1":
+            raise ValueError("setup broken")
+        return orig(cstr, key, mask, zoom)
+
+    monkeypatch.setattr(qacs, "density_spectrum_setup", broken)
+    cs = qacsp.CubeShowData(**files)
+    with pytest.raises(ValueError, match="setup broken"):
+        qacsp.plot_cube_show_density(infile=files["cube_file"], outfile_root=str(tmp_path / "r"),
+                                     stage="imaging", cube_show=cs,
+                                     variant="r1_stats_per_channel")
+    assert qacsp.plot_cube_show_density(infile=files["cube_file"],
+                                        outfile_root=str(tmp_path / "c"), stage="imaging",
+                                        cube_show=cs, variant="c1_stats_per_channel")
+    assert qacsp.plot_cube_show_datahisto(infile=files["cube_file"],
+                                          outfile_root=str(tmp_path / "h"), stage="imaging",
+                                          cube_show=cs)

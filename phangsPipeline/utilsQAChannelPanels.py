@@ -612,7 +612,8 @@ def plot_channel_panels(
         extra[key + '_hist_min'] = []
         extra[key + '_hist_max'] = []
 
-    has_r1 = bool(cs.residual_file)
+    # Whether the residual actually loaded (review of #76)
+    has_r1 = 'r1_stats' in cstr
     has_mask = bool(cstr['m1_file'])
     failed = []
     with matplotlib.rc_context(utilsQA.QA_RCPARAMS):
@@ -684,7 +685,7 @@ def get_channel_diagnostics(cube_show, stage):
     if cached is not None and cached['stage'] == stage:
         return (cached['diagnostics'])
     cstr = cube_show.stats()
-    has_r1 = bool(cube_show.residual_file)
+    has_r1 = 'r1_stats' in cstr
     has_mask = bool(cstr['m1_file'])
     diags = []
     for k, c1p, n1p, m1p, r1p, pbp, _ in cube_show.channel_planes(with_pb=True):

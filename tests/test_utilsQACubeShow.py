@@ -618,3 +618,23 @@ def test_pb_checked_not_read(tmp_path):
         assert inputs.files["pb"] == pb_ok
     with qacs.load_cube_show_inputs(files["cube_file"], pb_file=pb_bad) as inputs:
         assert inputs.files["pb"] == ""
+
+
+def test_pb_recorded_only_once_opened(tmp_path, monkeypatch):
+    """Review of #76 (optional): a pb with the right shape that can't be
+    opened is not recorded as used."""
+    from phangsPipeline import utilsQACubePlots as qacp
+    from phangsPipeline import utilsQACubeShow as qacs
+
+    files = _cube_set(tmp_path, residual=False)
+    pb = _write(tmp_path / "pb.fits", np.ones((8, 20, 24), dtype=np.float32), _header(8, 20, 24))
+    orig = qacp.open_qa_cube
+
+    def broken(infile=None, **kwargs):
+        if infile == pb:
+            raise OSError("pb unreadable")
+        return orig(infile=infile, **kwargs)
+
+    monkeypatch.setattr(qacp, "open_qa_cube", broken)
+    with qacs.load_cube_show_inputs(files["cube_file"], pb_file=pb) as inputs:
+        assert inputs.files["pb"] == ""
