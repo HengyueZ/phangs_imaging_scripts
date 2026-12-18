@@ -312,6 +312,19 @@ def test_get_beam_info_per_channel_beams(tmp_path):
     assert beam_info["bmaj_arcsec"] == 0.0
 
 
+def test_get_beam_info_bpa_unit_label_ignored(tmp_path):
+    """BPA is read in degrees even if the column says 'rad', as CASA writes it (#8, #79)."""
+
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "casa_rad.fits")
+    write_test_multibeam_cube(infile, [(0.3101917, 0.22689213, 83.87169)] * 3, bpa_unit="rad")
+
+    beam_info = utilsQACubePlots.get_beam_info(infile=infile)
+    assert beam_info["bpa_deg"] == pytest.approx(83.87169, rel=1e-6)
+    assert beam_info["n_beams"] == 3
+
+
 def test_get_beam_info_no_valid_channel_beam(tmp_path):
     """A BEAMS table without any valid beam gives no beam (#8)."""
 

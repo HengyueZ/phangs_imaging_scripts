@@ -57,7 +57,7 @@ def write_test_map(filename, data=None, wcs=True, bunit="K km/s", object_name="T
     return data
 
 
-def write_test_multibeam_cube(filename, beams_arcsec):
+def write_test_multibeam_cube(filename, beams_arcsec, bpa_unit="deg"):
     """Write the test cube of write_test_cube with per-channel beams.
 
     As CASA writes imaging cubes with per-channel beams: no BMAJ/BMIN/BPA
@@ -66,6 +66,8 @@ def write_test_multibeam_cube(filename, beams_arcsec):
 
     beams_arcsec: list of (bmaj_arcsec, bmin_arcsec, bpa_deg), one per
     channel (3).
+    bpa_unit: TUNIT of the BPA column. CASA labels it 'rad' although the
+    values are in degrees (issue #79).
     """
 
     from astropy.io import fits
@@ -80,7 +82,7 @@ def write_test_multibeam_cube(filename, beams_arcsec):
     columns = [
         fits.Column(name="BMAJ", format="1E", unit="arcsec", array=beams[:, 0]),
         fits.Column(name="BMIN", format="1E", unit="arcsec", array=beams[:, 1]),
-        fits.Column(name="BPA", format="1E", unit="deg", array=beams[:, 2]),
+        fits.Column(name="BPA", format="1E", unit=bpa_unit, array=beams[:, 2]),
         fits.Column(name="CHAN", format="1J", array=np.arange(len(beams))),
         fits.Column(name="POL", format="1J", array=np.zeros(len(beams), dtype=int)),
     ]

@@ -354,6 +354,12 @@ def get_largest_channel_beam(infile=None):
     (Beams.from_fits_bintable, Beams.largest_beam). Channels with a
     non-finite or non-positive beam are left out.
 
+    BPA is taken in degrees whatever its TUNIT says, as radio_beam does:
+    CASA (6.7.5, sdintimaging; NGC 1097 joint cube) writes BPA in
+    degrees but labels the column 'rad' (values 83.80-83.89). The
+    original's cube_show_stats converts with the label and gets a PA of
+    about 4805 deg (issue #79).
+
     Args:
         infile (str): Name of the FITS file.
 
