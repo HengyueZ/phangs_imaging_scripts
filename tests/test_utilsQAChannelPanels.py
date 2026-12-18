@@ -73,17 +73,31 @@ def test_imaging_panels_and_diagnostics(imaging):
             assert row["RMS in residual inside mask"] == pytest.approx(
                 float(np.sqrt(np.nanmean(rim ** 2))), nan_ok=True)
             assert row["Derived noise median"] == float(np.nanmedian(n1))
-            assert row["Masked areal fraction"] == np.count_nonzero(m1) / float(m1.size)
+            # Fixed (#39): fraction of the field of view (finite image pixels)
+            fov = np.isfinite(c1)
+            if fov.any():
+                assert row["Masked areal fraction"] == \
+                    np.count_nonzero(m1 & fov) / float(np.count_nonzero(fov))
+            else:
+                assert np.ma.is_masked(row["Masked areal fraction"])
             assert row["Max pbcorr"] == float(1.0 / np.nanmin(pb))
         assert row["velocity_kms"] == float(cstr["vchans"][k])
+        assert row["channel"] == k + 1
     assert t["Total image flux"].meta == {"figure": "total_flux_per_channel",
                                           "label": "total flux"}
-    # The residual panels take the image colour range (bug kept, #39),
-    # unless the image is all NaN (last channel: no range to take)
-    img = np.isfinite(t["image_vmin"])
-    assert not img[-1] and img[:-1].all()
-    np.testing.assert_array_equal(t["residual_vmin"][img], t["image_vmin"][img])
+    # Fixed (#39): the residual panels take a symmetric range of the residual
+    for k in range(6):
+        r1 = _planes(files, k)[3]
+        lim = float(np.nanmax(np.abs(r1)))
+        assert t["residual_vmin"][k] == -lim and t["residual_vmax"][k] == lim
+        m1 = _planes(files, k)[2]
+        if np.isfinite(r1[m1]).any():
+            assert t["residual_in_mask_vmin"][k] == -lim
+        else:
+            assert np.isnan(t["residual_in_mask_vmin"][k])
     assert np.all(t["mask_vmin"] == 0) and np.all(t["mask_vmax"] == 1)
+    assert t.meta["has_mask"] and t.meta["has_residual"]
+    assert t.meta["failed_chan_index"] == []
 
     # The table gives back the original's dicts, keys in order
     diags = qacp.diagnostics_from_table(t)
@@ -97,23 +111,86 @@ def test_imaging_panels_and_diagnostics(imaging):
             assert diags[2][key]["value"] == pytest.approx(ref[key]["value"], nan_ok=True)
 
 
-def test_imaging_diagnostics_bugs_kept():
-    """No residual: residual entries still present (zeros, NaN rms); the
-    areal fraction counts all pixels; pb with 0: no Max pbcorr."""
+def test_imaging_diagnostics_fixed():
+    """Fixed (#39): no residual entries without a residual; the areal
+    fraction is that of the field of view; pb with 0: Max pbcorr from
+    the positive values; no mask entries without a mask."""
     from phangsPipeline import utilsQAChannelPanels as qacp
 
     image = np.ones((4, 5), dtype=np.float32)
+    image[3] = np.nan
     mask = np.zeros((4, 5))
     mask[0, :2] = 1
-    pb = np.ones((4, 5), dtype=np.float32)
+    mask[3, :] = 1  # outside the field of view
+    pb = np.full((4, 5), 0.5, dtype=np.float32)
     pb[0, 0] = 0
+    pb[1, 1] = 0.25
     info = qacp.get_imaging_channel_diagnostics(image, None, mask, pb,
                                                 np.full((4, 5), np.nan), velocity=1.5)
-    assert info["Total residual flux"]["value"] == 0.0
-    assert np.isnan(info["RMS in residual"]["value"])
-    assert info["Masked areal fraction"]["value"] == 2 / 20.
-    assert "Max pbcorr" not in info and "Derived noise median" not in info
+    assert not any("residual" in q.lower() for q in info)
+    assert info["Masked areal fraction"]["value"] == 2 / 15.
+    assert info["Max pbcorr"]["value"] == 4.0
+    assert "Derived noise median" not in info
     assert info["_velocity_kms"] == 1.5
+
+    info = qacp.get_imaging_channel_diagnostics(image, np.zeros((4, 5)), None, None,
+                                                np.full((4, 5), np.nan))
+    assert list(info) == ["Total image flux", "Total residual flux", "RMS in residual"]
+
+    assert qacp.max_pbcorr(np.zeros((2, 2))) is None
+    assert qacp.max_pbcorr(None) is None
+    assert qacp.masked_areal_fraction(mask, np.full((4, 5), np.nan)) is None
+
+
+def test_panels_without_mask_and_residual(tmp_path):
+    """Fixed (#39): N/A mask and residual panels, no such entries; the
+    channel is written in the figure; a failing channel doesn't stop
+    the others."""
+    from phangsPipeline import utilsQAChannelPanels as qacp
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path, nchan=3, ny=20, nx=24, residual=False)
+    files.pop("mask_file")
+    files["pb_file"] = _pb(tmp_path, 3, 20, 24)
+    for stage in ["imaging", "postprocess"]:
+        cs = qacsp.CubeShowData(**files)
+        root = str(tmp_path / qacp.PANEL_CHECKS[stage])
+        out = qacp.plot_channel_panels(infile=files["cube_file"], outfile_root=root,
+                                       stage=stage, cube_show=cs)
+        t = Table.read(out)
+        assert not t.meta["has_mask"]
+        assert not any("mask" in c.lower() and "vm" not in c for c in t.colnames
+                       if "figure" in t[c].meta)
+        assert not any("residual" in c.lower() for c in t.colnames if "figure" in t[c].meta)
+        assert np.all(np.isnan(t["mask_vmin"]))
+        for f in t["png_file"]:
+            assert os.path.isfile(os.path.join(root, f))
+
+    import matplotlib
+    matplotlib.use("Agg")
+    texts = []
+    orig = qacp._draw_postprocess
+
+    def spy(panels, header, pngfile, label=None):
+        texts.append(label)
+        if "channel_1." in pngfile:
+            raise ValueError("boom")
+        return orig(panels, header, pngfile, label=label)
+
+    cs = qacsp.CubeShowData(**files)
+    root = str(tmp_path / "pp2")
+    qacp._draw_postprocess = spy
+    try:
+        with pytest.raises(RuntimeError, match=r"\[1\]"):
+            qacp.plot_channel_panels(infile=files["cube_file"], outfile_root=root,
+                                     stage="postprocess", cube_show=cs)
+    finally:
+        qacp._draw_postprocess = orig
+    assert texts[0].startswith("channel 1 (index 0), ") and texts[0].endswith(" km/s")
+    t = Table.read(root + ".ecsv")
+    assert len(t) == 3 and t.meta["failed_chan_index"] == [1]
+    assert os.path.isfile(os.path.join(root, t["png_file"][2]))
+    assert len(cs.channel_diagnostics["diagnostics"]) == 3
 
 
 def test_step_plots(imaging):
@@ -132,12 +209,21 @@ def test_step_plots(imaging):
         assert png == root + ".png"
         t = Table.read(root + ".ecsv")
         assert list(t["chan_index"]) == list(range(6))
-        names = [c for c in t.colnames if c != "chan_index"]
+        assert list(t["channel"]) == list(range(1, 7))
+        names = [c for c in t.colnames if c not in ("chan_index", "channel", "velocity_kms")]
         assert names == [q for q in diags[0] if isinstance(diags[0][q], dict)
                          and diags[0][q]["figure"] == tag]
+        np.testing.assert_array_equal(t["velocity_kms"], cs.stats()["vchans"])
         for q in names:
-            np.testing.assert_array_equal(t[q], [d[q]["value"] for d in diags])
+            np.testing.assert_array_equal(t[q], [d[q]["value"] if q in d else np.nan
+                                                 for d in diags])
         assert t.meta["linestyles"] == ["-", "--", "-.", ":"][:len(names)]
+        unit = {"total_flux_per_channel": " [K x pixel]",
+                "total_residual_per_channel": " [K x pixel]",
+                "rms_noise_per_channel": " [K]",
+                "masked_areal_fraction": " [fraction of the field of view]",
+                "max_pbcorr": ""}[tag]
+        assert t.meta["ylabel"] == tag.replace("_", " ").capitalize() + unit
     from PIL import Image
     assert Image.open(png).size == (1440, 432)
     with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
@@ -148,7 +234,8 @@ def test_step_plots(imaging):
 def test_step_plots_without_panels_and_postprocess(tmp_path):
     """The step plots compute the diagnostics themselves if the panel
     check did not run; postprocess without noise has no rms figure, and
-    no residual figure; pb with 0 outside: no Max pbcorr."""
+    no residual figure; pb with 0 outside: Max pbcorr from the positive
+    values (fixed, #39)."""
     from phangsPipeline import utilsQA
     from phangsPipeline import utilsQAChannelPanels as qacp
     from phangsPipeline import utilsQACubeShowPlots as qacsp
@@ -161,9 +248,12 @@ def test_step_plots_without_panels_and_postprocess(tmp_path):
     assert qacp.plot_diagnostic_info_total_flux_per_channel(
         infile=files["cube_file"], outfile_root=root, stage="postprocess", cube_show=cs)
     t = Table.read(root + ".ecsv")
-    assert t.colnames == ["chan_index", "Total image flux", "Total image flux inside mask",
-                          "Total image flux outside mask"]
-    for tag in ["total_residual_per_channel", "rms_noise_per_channel", "max_pbcorr"]:
+    assert t.colnames == ["chan_index", "channel", "velocity_kms", "Total image flux",
+                          "Total image flux inside mask", "Total image flux outside mask"]
+    assert qacp.plot_diagnostic_info_max_pbcorr(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "pbcorr"), stage="postprocess",
+        cube_show=cs)
+    for tag in ["total_residual_per_channel", "rms_noise_per_channel"]:
         with pytest.raises(utilsQA.QACheckSkipped, match="no diagnostic quantity"):
             getattr(qacp, "plot_diagnostic_info_" + tag)(
                 infile=files["cube_file"], outfile_root=str(tmp_path / tag),

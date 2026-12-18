@@ -770,9 +770,10 @@ def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
                     logger.warning("pb cube %s has shape %s != data %s; ignoring pb"
                                    % (pb_file, pb_shape, ref_shape))
                 else:
-                    inputs.files['pb'] = pb_file
                     _, inputs._pb = inputs._stack.enter_context(
                         utilsQACubePlots.open_qa_cube(infile=pb_file))
+                    # Only once it opened (review of #76)
+                    inputs.files['pb'] = pb_file
             except Exception as e:
                 logger.warning("Could not open pb cube %s: %s" % (pb_file, str(e)))
     except Exception:
@@ -940,7 +941,9 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
     value of the whole cube, for the x ranges of the histograms and
     the colour ranges of the channel maps, see CUBE_PERCENTILES); and
     c1_chansum_map, the sum over the channels of the data cube
-    (np.nansum(c1, axis=0) of the original moment-0 map, float32).
+    (np.nansum(c1, axis=0) of the original moment-0 map, float32);
+    c1_anyfinite_map, True where any channel of the data cube is
+    finite (the field of view, #38).
 
     Args:
         cube_file (str): Data cube.
@@ -1038,6 +1041,8 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
     # in the moment-0 map of the original: the planes added one by one
     # in float32, NaN counted as 0
     c1_sum = np.zeros((ny, nx), dtype=np.float32)
+    # Pixels with a finite value in any channel (the field of view; #38)
+    c1_any = np.zeros((ny, nx), dtype=bool)
 
     def _add_total(key, values, nkey):
         if values.size:
@@ -1110,6 +1115,7 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
                 samplers['r1_quarter'].add(r1p[qy, qx])
 
             c1_sum += np.where(c1fin, c1p, np.float32(0))
+            c1_any |= c1fin
 
             n1f = np.isfinite(n1p)
             if n1_sum is None:
@@ -1202,6 +1208,7 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
                                       for perc in CUBE_PERCENTILES[key]}
 
     cstr['c1_chansum_map'] = c1_sum
+    cstr['c1_anyfinite_map'] = c1_any
 
     cstr['max_samples'] = max_samples
     cstr['sampling'] = {name: s.info() for name, s in samplers.items()}
@@ -1285,12 +1292,15 @@ def has_noise(cstr):
     return (cstr['n1_stats']['ndata'] > 0)
 
 
-def density_variant_applies(cstr, key, has_residual):
+def density_variant_applies(cstr, key, has_residual, mask=False, has_mask=True):
     """
-    As plot_all_density_spectra: the c1 variants always (also the
-    _mask ones without a mask, bug kept, #38), r1 with a residual
-    cube, n1 if the noise cube has a finite value.
+    As plot_all_density_spectra: the c1 variants always, r1 with a
+    residual cube, n1 if the noise cube has a finite value; the _mask
+    variants only with a mask (fixed, #38: the original also makes them
+    without a mask, empty).
     """
+    if mask and not has_mask:
+        return (False)
     if key == 'r1':
         return (bool(has_residual))
     if key == 'n1':
@@ -1362,9 +1372,10 @@ def _add_channel_density(d, i, plane, mask_plane):
 
 def density_peak_line(density, ylocations):
     """
-    Port of density_peak_line: the y location (left bin edge, as in
-    the original; #38) of the densest bin of each channel, NaN for
-    channels without values.
+    Port of density_peak_line: ylocations[j] of the densest bin j of
+    each channel, NaN for channels without values. The original (and
+    IDL) pass the left bin edges; the plot passes the bin centres
+    (#38).
     """
     pk = np.full(density.shape[0], np.nan)
     for i in range(density.shape[0]):
@@ -1424,12 +1435,18 @@ def compute_cube_show_second_pass(inputs, cstr):
 
     dens = {}
     for name, key, mask, zoom in DENSITY_VARIANTS:
-        if not density_variant_applies(cstr, key, has_residual=inputs.has_residual):
+        if not density_variant_applies(cstr, key, has_residual=inputs.has_residual,
+                                       mask=mask, has_mask=inputs.has_mask):
             continue
-        x0, x1, yr = density_spectrum_setup(cstr, key, mask, zoom)
-        dens[name] = {'key': key, 'mask': mask, 'x0': x0, 'x1': x1, 'yrange': yr,
-                      'density': np.zeros((int(x1 - x0 + 1), DENSITY_NBINS),
-                                          dtype=np.float64)}
+        # An error in the setup of one variant fails only that check
+        # (review of #76), as an error while filling it
+        try:
+            x0, x1, yr = density_spectrum_setup(cstr, key, mask, zoom)
+            dens[name] = {'key': key, 'mask': mask, 'x0': x0, 'x1': x1, 'yrange': yr,
+                          'density': np.zeros((int(x1 - x0 + 1), DENSITY_NBINS),
+                                              dtype=np.float64)}
+        except Exception as e:
+            dens[name] = {'key': key, 'mask': mask, 'error': e}
 
     if hists or dens:
         with warnings.catch_warnings():
@@ -1476,6 +1493,8 @@ def compute_cube_show_second_pass(inputs, cstr):
     for key in ('data', 'resid', 'noise', 'avnoise'):
         out[key] = hists[key].result() if key in hists else None
     for d in dens.values():
+        if 'yrange' not in d:
+            continue
         y0, y1 = d['yrange']
         d['ylocations'] = y0 + np.arange(DENSITY_NBINS) * ((y1 - y0) / float(DENSITY_NBINS))
     return ({'histograms': out, 'density': dens})
