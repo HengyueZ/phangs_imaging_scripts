@@ -905,39 +905,54 @@ def test_input_error_fails_only_the_checks_that_need_the_inputs(key_handler, mon
     assert status["summary"]["status"] == "done"
 
 
-def test_input_error_keeps_existing_output(key_handler, monkeypatch):
+@pytest.mark.parametrize("stage", ["imaging", "postprocess"])
+def test_input_error_keeps_existing_output(key_handler, monkeypatch, stage):
     """With overwrite=False, a check whose inputs can't be chosen but
     whose output exists is skipped ("output exists"), as the check
     itself would be, not failed (review of #69); a check without
-    output still fails with the reason."""
+    output still fails with the reason. Covers the checks that write a
+    set of PNGs in a sub-directory (PNG_SET_CHECKS: channel maps and
+    panels, from #68) at both stages."""
 
     pytest.importorskip("matplotlib")
 
-    from phangsPipeline.handlerQA import CUBE_SHOW_CHECKS
+    from phangsPipeline.handlerQA import CUBE_SHOW_CHECKS, PNG_SET_CHECKS, QA_CHECKS
 
-    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
-    os.makedirs(imaging_dir, exist_ok=True)
-    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+    if stage == "imaging":
+        cube_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+        cube_name = "testgal_C1_co21.fits"
+        loop_kwargs = {"do_imaging": True}
+        # spectra and quality_metrics need the derived directory only here
+        report_checks = ["spectra", "quality_metrics"]
+    else:
+        cube_dir = key_handler.get_postprocess_dir_for_target(target=_TARGET)
+        cube_name = "testgal_C1_co21_pbcorr_trimmed_k.fits"
+        loop_kwargs = {"do_postprocess": True}
+        report_checks = []
+    os.makedirs(cube_dir, exist_ok=True)
+    write_test_cube(os.path.join(cube_dir, cube_name))
 
     qa_handler = _qa_handler(key_handler)
-    first = {r["check"]: r["status"] for r in qa_handler.loop_qa(do_imaging=True)}
+    first = {r["check"]: r["status"] for r in qa_handler.loop_qa(**loop_kwargs)}
 
     def broken(*args, **kwargs):
         raise OSError("derived directory unreadable")
     monkeypatch.setattr(key_handler, "get_derived_dir_for_target", broken)
 
-    results = qa_handler.loop_qa(do_imaging=True, overwrite=False)
+    results = qa_handler.loop_qa(overwrite=False, **loop_kwargs)
     status = {r["check"]: r for r in results}
-    checks = CUBE_SHOW_CHECKS + ["spectra", "quality_metrics"]
+    checks = [c for c, _ in QA_CHECKS[stage] if c in CUBE_SHOW_CHECKS] + report_checks
     done_before = [c for c in checks if first[c] == "done"]
-    assert "spectra" in done_before and "quality_metrics" in done_before
+    png_sets = [c for c in checks if c in PNG_SET_CHECKS]
+    assert len(png_sets) == 2 and set(png_sets) <= set(done_before)
+    assert set(report_checks) <= set(done_before)
     for check in checks:
         if check in done_before:
             assert status[check]["status"] == "skipped", check
-            assert "output exists" in status[check]["reason"]
+            assert "output exists" in status[check]["reason"], check
         else:
             assert status[check]["status"] == "failed", check
-            assert "derived directory unreadable" in status[check]["reason"]
+            assert "derived directory unreadable" in status[check]["reason"], check
 
 
 def test_cube_report_inputs_from_keys(key_handler):

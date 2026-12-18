@@ -128,6 +128,33 @@ def check_existing_qa_output(outfile_root=None, overwrite=True):
     return (png_file, table_file)
 
 
+def check_existing_qa_png_set(outfile_root=None, overwrite=True):
+    """
+    As check_existing_qa_output, for a check that writes a set of PNGs
+    in the sub-directory {outfile_root}/ and one table
+    {outfile_root}.ecsv listing them in its png_file column (the
+    per-channel panels and the cube_show channel maps). The output
+    exists if the table can be read and every PNG it lists is in the
+    sub-directory; a table that can't be read counts as missing.
+
+    Raises:
+        QACheckSkipped: if the output exists and overwrite is False.
+    """
+
+    if outfile_root is None or overwrite:
+        return
+    table_file = outfile_root + '.ecsv'
+    if not os.path.isfile(table_file):
+        return
+    try:
+        old = Table.read(table_file, format='ascii.ecsv')
+        exists = all(os.path.isfile(os.path.join(outfile_root, f)) for f in old['png_file'])
+    except Exception:
+        exists = False
+    if exists:
+        raise QACheckSkipped("output exists: " + table_file + " (use overwrite=True to remake it)")
+
+
 ##############################################################
 # Save plots together with the plotted data
 ##############################################################

@@ -180,6 +180,12 @@ CUBE_SHOW_CHECKS += ['Plot_diagnostic_info_' + t for t in [
     'masked_areal_fraction', 'max_pbcorr']]
 
 
+# The checks that write a set of PNGs in the sub-directory
+# {outfile_root}/ and one table listing them, not {outfile_root}.png
+
+PNG_SET_CHECKS = ['cube_show_channel_maps', 'imaging_cube_and_mask', 'postprocess_cubes']
+
+
 def _raise_input_error(error, check_name=None):
     """
     The function run instead of a QA check whose inputs could not be
@@ -189,7 +195,9 @@ def _raise_input_error(error, check_name=None):
     Existing output is checked first, as the check itself would do:
     with overwrite=False and the output there, the check is skipped
     ("output exists"), not failed (review of #69). quality_metrics
-    writes only a table, so for it the table alone counts.
+    writes only a table, so for it the table alone counts; the checks
+    that write a set of PNGs in a sub-directory (PNG_SET_CHECKS) use
+    the rule of the checks themselves (utilsQA.check_existing_qa_png_set).
     """
 
     def check(**kwargs):
@@ -198,6 +206,8 @@ def _raise_input_error(error, check_name=None):
         if check_name == 'quality_metrics':
             utilsQACubeReport.check_existing_qa_table(outfile_root=outfile_root,
                                                       overwrite=overwrite)
+        elif check_name in PNG_SET_CHECKS:
+            utilsQA.check_existing_qa_png_set(outfile_root=outfile_root, overwrite=overwrite)
         else:
             utilsQA.check_existing_qa_output(outfile_root=outfile_root, overwrite=overwrite)
         raise RuntimeError("inputs could not be chosen: " + repr(error))
