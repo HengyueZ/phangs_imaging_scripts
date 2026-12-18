@@ -263,8 +263,9 @@ def compute_cube_statistics(infile=None):
 
 def get_beam_info(infile=None):
     """
-    Read the beam and pixel size from the primary header of a FITS
-    file.
+    Read the beam and pixel size of a FITS file: the beam from the
+    primary header, or from the BEAMS table of a cube with per-channel
+    beams.
 
     Ported from the beam fields of extract_cube_info in Daizhong Liu's
     modules/{imaging,postprocess}/{imaging,postprocess}_utils.py and
@@ -272,11 +273,17 @@ def get_beam_info(infile=None):
     header is read (the original also reads the data); the values are
     the same.
 
-    Notes kept from the original (QA port, issue #6; not changed):
-        - Only the single-beam keywords BMAJ, BMIN and BPA are read.
-          A cube with per-channel beams (BEAMS table extension, no
-          BMAJ keyword) has no beam here (issue #8).
-        - A missing or non-positive BMAJ/BMIN gives 0.
+    Fixed in issue #8: a cube with per-channel beams (a BEAMS table
+    extension, as CASA writes for imaging cubes, and no BMAJ keyword
+    in the primary header) gets the largest-area beam of its valid
+    channel beams (radio_beam Beams.largest_beam; as
+    utilsQACubeShow.get_beam_from_header and the original's
+    cube_show_stats). The original reads only BMAJ, BMIN and BPA, so
+    such a cube has no beam and its beam_info plot is never made.
+
+    Note kept from the original (QA port, issue #6; not changed):
+        - Without a beam (no BMAJ/BMIN > 0 and no valid BEAMS row), the
+          beam is 0.
 
     Fixed in issue #7: the pixel size comes from the celestial WCS
     (astropy proj_plane_pixel_scales, as in scCubeRoutines), so a
@@ -287,9 +294,12 @@ def get_beam_info(infile=None):
         infile (str): Name of the FITS file.
 
     Returns:
-        dict: bmaj_arcsec, bmin_arcsec, bpa_deg, and pix1_arcsec,
+        dict: bmaj_arcsec, bmin_arcsec, bpa_deg, pix1_arcsec,
         pix2_arcsec (pixel size along the two celestial axes, NaN if
-        the header has no celestial WCS), or None (with an error
+        the header has no celestial WCS), beam_source ('header',
+        'BEAMS table' or 'none') and n_beams (number of valid channel
+        beams in the BEAMS table, 1 for a header beam, 0 without
+        beam), or None (with an error
         logged) if infile is None or the file does not exist. A header
         without beam gives 0 (see above); the caller decides whether
         that means the check is skipped.
@@ -323,9 +333,63 @@ def get_beam_info(infile=None):
         'bpa_deg': bpa,
         'pix1_arcsec': pix1_arcsec,
         'pix2_arcsec': pix2_arcsec,
+        'beam_source': 'header' if (bmaj > 0 and bmin > 0) else 'none',
+        'n_beams': 1 if (bmaj > 0 and bmin > 0) else 0,
     }
 
+    # Per-channel beams (issue #8): only if the header has no beam
+
+    if beam_info['beam_source'] == 'none':
+        largest = get_largest_channel_beam(infile=infile)
+        if largest is not None:
+            beam_info.update(largest)
+
     return (beam_info)
+
+
+def get_largest_channel_beam(infile=None):
+    """
+    The largest-area beam of the BEAMS table extension of a cube with
+    per-channel beams (issue #8), read with radio_beam
+    (Beams.from_fits_bintable, Beams.largest_beam). Channels with a
+    non-finite or non-positive beam are left out.
+
+    Args:
+        infile (str): Name of the FITS file.
+
+    Returns:
+        dict: bmaj_arcsec, bmin_arcsec, bpa_deg, beam_source
+        ('BEAMS table') and n_beams (number of valid channel beams),
+        or None if the file has no BEAMS table, it can't be read, or
+        it has no valid beam (logged).
+    """
+
+    from astropy import units as u
+    from radio_beam import Beams
+
+    try:
+        with fits.open(infile) as hdul:
+            if 'BEAMS' not in hdul:
+                return (None)
+            beams = Beams.from_fits_bintable(hdul['BEAMS'])
+    except Exception as e:
+        logger.warning("Could not read the BEAMS table of %s: %s" % (infile, str(e)))
+        return (None)
+
+    n_beams = int(np.sum(beams.isfinite))
+    if n_beams == 0:
+        logger.warning("No valid beam in the BEAMS table of " + infile)
+        return (None)
+
+    largest = beams.largest_beam()
+
+    return ({
+        'bmaj_arcsec': float(largest.major.to(u.arcsec).value),
+        'bmin_arcsec': float(largest.minor.to(u.arcsec).value),
+        'bpa_deg': float(largest.pa.to(u.deg).value),
+        'beam_source': 'BEAMS table',
+        'n_beams': n_beams,
+    })
 
 
 def get_pixel_scales_arcsec(header=None):
@@ -913,8 +977,10 @@ def plot_beam_info(
           celestial WCS, and is left out if there is none (see
           compute_beam_area_pix).
 
-    Note kept from the original (QA port, issue #6; not changed):
-    per-channel beams are not supported (issue #8).
+    Fixed in issue #8: a cube with per-channel beams (BEAMS table, no
+    BMAJ in the header) is plotted with the largest-area channel beam
+    (see get_beam_info), said in the title and the text box. The
+    original makes no plot for such a cube.
 
     Args:
         infile (str): Name of the FITS file.
@@ -946,8 +1012,9 @@ def plot_beam_info(
         {outfile_root}.png
         {outfile_root}.ecsv, an astropy Table with one row and columns
         bmaj_arcsec, bmin_arcsec, bpa_deg, and for the imaging stage
-        also beam_area_pix (NaN without a celestial WCS). The stage
-        and input file, and for the derived stage the resolution tag
+        also beam_area_pix (NaN without a celestial WCS). The stage,
+        input file, beam_source ('header' or 'BEAMS table') and
+        n_beams, and for the derived stage the resolution tag
         (res_tag, None for native), are stored in the table metadata.
     """
 
@@ -973,8 +1040,15 @@ def plot_beam_info(
 
     if bmaj <= 0 or bmin <= 0:
         raise utilsQA.QACheckSkipped(
-            "No valid beam information (no BMAJ/BMIN > 0 in the primary header, "
-            "e.g. per-channel beams, see issue #8)")
+            "No valid beam information (no BMAJ/BMIN > 0 in the primary header "
+            "and no valid beam in a BEAMS table)")
+
+    # Per-channel beams: the largest one is shown (issue #8)
+
+    if beam_info['beam_source'] == 'BEAMS table':
+        beam_note = 'largest of %d channel beams' % beam_info['n_beams']
+    else:
+        beam_note = None
 
     import matplotlib
     import matplotlib.pyplot as plt
@@ -1013,7 +1087,10 @@ def plot_beam_info(
 
             ax.set_xlabel('RA offset (arcsec, east to the left)')
             ax.set_ylabel('Dec offset (arcsec)')
-            ax.set_title('Beam Shape\nBmajor=%.3f", Bminor=%.3f", PA=%.1f\u00b0' % (bmaj, bmin, bpa))
+            title = 'Beam Shape\nBmajor=%.3f", Bminor=%.3f", PA=%.1f\u00b0' % (bmaj, bmin, bpa)
+            if beam_note is not None:
+                title += '\n(' + beam_note + ')'
+            ax.set_title(title)
 
             columns = {
                 'bmaj_arcsec': [bmaj],
@@ -1042,6 +1119,9 @@ def plot_beam_info(
                 stats_text += 'Beam minor: %.3f"\n' % bmin
                 stats_text += 'Beam PA: %.1f\u00b0' % bpa
 
+            if beam_note is not None:
+                stats_text += '\n' + beam_note[0].upper() + beam_note[1:]
+
             props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
             ax.text(0.02, 0.98, stats_text, transform=ax.transAxes, fontsize=10,
                     verticalalignment='top', bbox=props)
@@ -1051,6 +1131,8 @@ def plot_beam_info(
             table = Table(columns)
             table.meta['stage'] = stage
             table.meta['infile'] = infile
+            table.meta['beam_source'] = beam_info['beam_source']
+            table.meta['n_beams'] = beam_info['n_beams']
             if stage == 'derived':
                 table.meta['res_tag'] = res_tag
 
@@ -1093,7 +1175,9 @@ def get_summary_info(infile=None, stage=None):
     Returns:
         dict: object, telename, date, nx, ny, nchan, beam_maj_arcsec,
         beam_min_arcsec, beam_pa_deg, bunit and restfreq (Hz), with
-        the keys of the original, or an empty dict.
+        the keys of the original, plus beam_source and n_beams (see
+        get_beam_info; issue #8: a cube with per-channel beams shows
+        its largest channel beam), or an empty dict.
     """
 
     try:
@@ -1122,6 +1206,8 @@ def get_summary_info(infile=None, stage=None):
         'beam_maj_arcsec': beam_info['bmaj_arcsec'],
         'beam_min_arcsec': beam_info['bmin_arcsec'],
         'beam_pa_deg': beam_info['bpa_deg'],
+        'beam_source': beam_info['beam_source'],
+        'n_beams': beam_info['n_beams'],
     }
 
     return (info)
@@ -1228,8 +1314,12 @@ def get_summary_text(infile=None, info=None, associated=None, stage=None):
     summary_text += 'Date: %s\n\n' % shown['date']
     summary_text += 'Cube Size: %d x %d x %d\n' % (
         shown['nx'], shown['ny'], shown['nchan'])
-    summary_text += 'Beam: %.3f" x %.3f" @ %.1f°\n' % (
+    summary_text += 'Beam: %.3f" x %.3f" @ %.1f°' % (
         shown['bmaj_arcsec'], shown['bmin_arcsec'], shown['bpa_deg'])
+    if info.get('beam_source') == 'BEAMS table':
+        # Per-channel beams: the largest one (issue #8)
+        summary_text += ' (largest of %d channel beams)' % info['n_beams']
+    summary_text += '\n'
     summary_text += 'Unit: %s\n' % shown['bunit']
 
     if shown['restfreq'] > 0:

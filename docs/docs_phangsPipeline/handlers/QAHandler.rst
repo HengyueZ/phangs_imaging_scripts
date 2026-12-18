@@ -9,6 +9,11 @@ existing products and writes the plots, each with an ECSV table of the
 plotted data, below ``qa_root``. The plots are ported from Daizhong Liu's
 PHANGS-ALMA QA pipeline.
 
+The beam shown in the beam plot and the cube summary is the beam in the
+header of the cube. A cube with one beam per channel (a ``BEAMS`` table, as
+CASA writes for imaging cubes) shows the largest of its channel beams, and
+says so.
+
 The derived maps (the moment maps listed in the moment key, the noise
 cube and the signal masks) are also checked one by one at each resolution,
 each in its own output directory named after the map, e.g.
