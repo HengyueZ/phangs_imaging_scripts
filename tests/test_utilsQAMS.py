@@ -1,6 +1,7 @@
 """Tests of the MS QA (utilsQAMS, issues #53-#57) on fake measurement sets (no CASA)."""
 
 import os
+import sys
 
 import numpy as np
 import pytest
@@ -111,6 +112,30 @@ def test_without_casatools(tmp_path, monkeypatch):
     assert utilsQAMS.get_ms_info(path) == {"error": "casatools not available"}
     with pytest.raises(RuntimeError, match="casatools not available"):
         utilsQAMS.write_ms_info(infile=path, outfile_root=str(tmp_path / "ms_info"))
+
+
+@pytest.mark.parametrize("error", [RuntimeError("measures data not found"),
+                                   OSError("libcasacore.so: cannot open shared object file"),
+                                   ImportError("No module named 'casatools'")])
+def test_check_casatools_any_import_error(monkeypatch, caplog, error):
+    """Any error on importing casatools means "not available", not a crash (review of #70)."""
+
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "casatools":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(utilsQAMS, "table_factory", None)
+    monkeypatch.delitem(sys.modules, "casatools", raising=False)
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    with caplog.at_level("WARNING"):
+        assert utilsQAMS._check_casatools() is False
+    assert "casatools not usable" in caplog.text
 
 
 def test_checks_write_plots_and_tables(fake_ms, tmp_path):

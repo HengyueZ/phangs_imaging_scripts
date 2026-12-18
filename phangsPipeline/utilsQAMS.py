@@ -119,9 +119,14 @@ def _check_casatools():
     """
     if table_factory is not None:
         return (True)
+    # Any exception, not only ImportError: casatools can also raise
+    # e.g. a RuntimeError from casaconfig (missing measures data) or
+    # an OSError (missing shared library) on import, which would stop
+    # the whole QA run (review of #70).
     try:
         import casatools  # noqa: F401
-    except (ImportError, ModuleNotFoundError):
+    except Exception as e:
+        logger.warning("casatools not usable: %r" % (e,))
         return (False)
     return (True)
 

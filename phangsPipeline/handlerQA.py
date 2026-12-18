@@ -267,10 +267,10 @@ class QAHandler(handlerTemplate.HandlerTemplate):
     def loop_qa(
             self,
             do_all: bool = False,
-            do_ms: bool = False,
             do_imaging: bool = False,
             do_postprocess: bool = False,
             do_derived: bool = False,
+            do_ms: bool = False,
             imaging_method: str = 'tclean',
             extra_ext: str = '',
             make_directories: bool = True,
@@ -285,17 +285,20 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         Args:
             do_all (bool, optional): If True, will run the QA for all
                 stages. Defaults to False.
-            do_ms (bool, optional): If True, will run the QA on the
-                input measurement sets of the selected targets and
-                interferometric configurations (the ms_key entries,
-                see task_qa_ms). Needs casatools; without CASA the MS
-                checks are recorded as skipped. Defaults to False.
             do_imaging (bool, optional): If True, will run the QA on the
                 imaging products. Defaults to False.
             do_postprocess (bool, optional): If True, will run the QA
                 on the postprocessed products. Defaults to False.
             do_derived (bool, optional): If True, will run the QA on the
                 derived products. Defaults to False.
+            do_ms (bool, optional): If True, will run the QA on the
+                input measurement sets of the selected targets and
+                interferometric configurations (the ms_key entries,
+                see task_qa_ms). Needs casatools; without CASA the MS
+                checks are recorded as skipped. Nothing is checked if
+                no interferometric configuration is selected. Last in
+                the signature so that positional calls written before
+                the MS stage keep their meaning. Defaults to False.
             imaging_method (str, optional): Imaging method used to make
                 the cubes, either 'tclean' or 'sdintimaging'. This sets
                 the imaging file names and should match the value used
@@ -359,21 +362,26 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         if do_ms:
 
+            # An empty list means that every interferometric config
+            # was excluded (or the key has none). It must not reach
+            # loop_over_input_ms, where config=None means no filter,
+            # which would read every MS of the ms_key, single-dish
+            # ones included (review of #70).
             interf_configs = self.get_interf_configs()
-            if interf_configs is not None and len(interf_configs) == 0:
-                interf_configs = None
-
-            done_ms = []
-            for this_target in self.get_targets():
-                for this_ms in self._kh.loop_over_input_ms(
-                        target=this_target, config=interf_configs, check_linmos=True):
-                    if this_ms in done_ms:
-                        continue
-                    done_ms.append(this_ms)
-                    ms_target, ms_project, ms_array_tag, ms_obsnum = this_ms
-                    self.task_qa_ms(
-                        target=ms_target, project=ms_project, array_tag=ms_array_tag,
-                        obsnum=ms_obsnum, overwrite=overwrite)
+            if interf_configs is None or len(interf_configs) == 0:
+                logger.info("No interferometric configs selected; skipping the MS QA")
+            else:
+                done_ms = []
+                for this_target in self.get_targets():
+                    for this_ms in self._kh.loop_over_input_ms(
+                            target=this_target, config=interf_configs, check_linmos=True):
+                        if this_ms in done_ms:
+                            continue
+                        done_ms.append(this_ms)
+                        ms_target, ms_project, ms_array_tag, ms_obsnum = this_ms
+                        self.task_qa_ms(
+                            target=ms_target, project=ms_project, array_tag=ms_array_tag,
+                            obsnum=ms_obsnum, overwrite=overwrite)
 
         # QA of the imaging products. These only exist for the
         # interferometric configurations.
@@ -1173,7 +1181,9 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         logger.info("Input file: " + infile)
 
-        if not utilsQAMS._check_casatools():
+        # A dry run reads nothing, so it neither needs nor imports
+        # casatools: each check is recorded as "dry run" below.
+        if not self._dry_run and not utilsQAMS._check_casatools():
             return (_skip('casatools not available (the MS checks need CASA)'))
 
         # Output directory
