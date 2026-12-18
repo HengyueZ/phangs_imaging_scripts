@@ -1438,9 +1438,15 @@ def compute_cube_show_second_pass(inputs, cstr):
                 c1p, n1p, m1p, r1p = inputs.get_planes(i)
                 planes = {'c1': c1p, 'n1': n1p, 'r1': r1p}
                 for d in dens.values():
-                    if d['x0'] <= i <= d['x1']:
-                        _add_channel_density(d, i, planes[d['key']],
-                                             m1p if d['mask'] else None)
+                    if 'error' not in d and d['x0'] <= i <= d['x1']:
+                        # An error in one density spectrum fails only that
+                        # check (plot_cube_show_density raises it), not the
+                        # histograms computed in the same pass
+                        try:
+                            _add_channel_density(d, i, planes[d['key']],
+                                                 m1p if d['mask'] else None)
+                        except Exception as e:
+                            d['error'] = e
                 if 'data' in hists:
                     hists['data'].add('all', c1p)
                     hists['data'].add('quarter', c1p[qy, qx])

@@ -768,6 +768,14 @@ def plot_cube_show_density(
     d = cs.density().get(variant)
     if d is None:
         raise utilsQA.QACheckSkipped("density spectrum not computed for " + variant)
+    if 'error' in d:
+        raise d['error']
+    # No finite value (all-NaN cube or residual): the value range is NaN
+    # and there is nothing to draw (PR #68 review), as for the histograms
+    if not np.all(np.isfinite(d['yrange'])):
+        raise utilsQA.QACheckSkipped(
+            "no finite value in the %s cube" % {'c1': 'data', 'r1': 'residual',
+                                                'n1': 'noise'}[key])
 
     import matplotlib
     from astropy.table import Table
@@ -1192,7 +1200,8 @@ def plot_cube_show_channel_maps(
 
     Raises:
         utilsQA.QACheckSkipped: overwrite is False and the ECSV and all
-            the PNGs it lists exist.
+            the PNGs it lists exist. Otherwise every channel is drawn
+            again, also the PNGs that exist.
     """
 
     from astropy.table import Table
@@ -1255,8 +1264,7 @@ def plot_cube_show_channel_maps(
                          float(np.max(plane[fin])) if fin.any() else np.nan,
                          float(np.mean(plane[fin], dtype=np.float64)) if fin.any() else np.nan,
                          int(np.count_nonzero(m1p)), contour))
-        if os.path.isfile(pngfile) and not overwrite:
-            return
+        # An incomplete set is remade whole, as the panels (PR #68 review)
         fig = plt.figure(figsize=(6.7, 6.7))
         try:
             ax = fig.add_axes([0.07, 0.07, 0.8, 0.8])

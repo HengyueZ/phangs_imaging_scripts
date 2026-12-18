@@ -3,11 +3,12 @@
 Per-channel panel figures of the imaging and postprocessed cubes, and
 step plots of their per-channel diagnostic quantities (issues #34-#36):
 
-- plot_imaging_cube_and_mask (#34): one figure per channel of the
-  imaging cube with five panels (image, residual, residual in mask,
-  mask, pb) and the per-channel diagnostics;
-- plot_postprocess_cubes (#35): one figure per channel of the
-  postprocessed cube with four panels (cube, noise, mask, pb);
+- plot_channel_panels: for the imaging stage one figure per channel
+  of the imaging cube with five panels (image, residual, residual in
+  mask, mask, pb; port of plot_imaging_cube_and_mask, #34), for the
+  postprocess stage one figure per channel of the postprocessed cube
+  with four panels (cube, noise, mask, pb; port of
+  plot_postprocess_cubes, #35), and the per-channel diagnostics;
 - plot_diagnostic_info_versus_channel (#36): one step plot per group
   of diagnostic quantities (total flux, total residual, rms and noise,
   masked areal fraction, maximum pb correction) against channel.
@@ -40,6 +41,7 @@ This module is pure Python and does not require CASA.
 import itertools
 import logging
 import os
+import warnings
 
 import numpy as np
 
@@ -99,7 +101,6 @@ def get_imaging_channel_diagnostics(image, residual, mask, pb, noise, velocity=N
 
     info = {}
     with np.errstate(all='ignore'):
-        import warnings
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             info['Total image flux'] = {
@@ -111,6 +112,9 @@ def get_imaging_channel_diagnostics(image, residual, mask, pb, noise, velocity=N
             info['Total image flux outside mask'] = {
                 'value': float(np.nansum(image[nans_as_bool & np.isfinite(image)])),
                 'figure': 'total_flux_per_channel', 'label': 'flux outside mask'}
+            # Always true (residual None was replaced by a NaN plane
+            # above), so the residual entries are always written, as in
+            # the original (bug kept, #39)
             if residual is not None:
                 info['Total residual flux'] = {
                     'value': float(np.nansum(residual)),
@@ -167,8 +171,6 @@ def get_postprocess_channel_diagnostics(cube_panels, velocity=None):
     (no mask file) gives 0 inside the mask and a 0 areal fraction,
     which divides by all pixels of the plane.
     """
-    import warnings
-
     mask = None
     for p in cube_panels:
         if p.get('role') == 'mask':
@@ -465,7 +467,8 @@ def plot_channel_panels(
 
     Raises:
         utilsQA.QACheckSkipped: overwrite is False and the ECSV and all
-            the PNGs it lists exist.
+            the PNGs it lists exist. Otherwise every channel is drawn
+            again, also the PNGs that exist.
     """
 
     from astropy.table import Table
@@ -521,9 +524,9 @@ def plot_channel_panels(
             fname = PANEL_PREFIX[stage] + '%d.png' % k
             extra['png_file'].append(fname)
             pngfile = os.path.join(png_dir, fname)
-            if os.path.isfile(pngfile) and not overwrite:
-                clims, hranges = {}, {}
-            elif stage == 'imaging':
+            # An incomplete set (or a missing ECSV) is remade whole, so
+            # every row of the ECSV gets the ranges drawn (PR #68 review)
+            if stage == 'imaging':
                 clims, hranges = _draw_imaging(c1p, r1p, m1p.astype(float), pbp, header,
                                                pngfile)
             else:

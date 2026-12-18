@@ -190,8 +190,21 @@ def test_postprocess_panels(tmp_path):
     with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
         qacp.plot_channel_panels(infile=files["cube_file"], outfile_root=root,
                                  stage="postprocess", cube_show=cs, overwrite=False)
-    # A missing PNG remakes the set
+    # A missing PNG remakes the whole set: the ranges of every row
+    # survive (PR #68 review: they were NaN for the PNGs kept)
+    range_cols = [c for c in t.colnames if c.endswith(("_vmin", "_vmax", "_hist_min",
+                                                        "_hist_max"))]
     os.remove(os.path.join(root, "Plot_postprocess_cubes_at_channel_1.png"))
     assert qacp.plot_channel_panels(infile=files["cube_file"], outfile_root=root,
                                     stage="postprocess", cube_show=cs, overwrite=False)
     assert os.path.isfile(os.path.join(root, "Plot_postprocess_cubes_at_channel_1.png"))
+    t2 = Table.read(out)
+    for c in range_cols:
+        np.testing.assert_array_equal(np.asarray(t2[c]), np.asarray(t[c]), err_msg=c)
+    # Same with all PNGs there but the ECSV missing
+    os.remove(out)
+    assert qacp.plot_channel_panels(infile=files["cube_file"], outfile_root=root,
+                                    stage="postprocess", cube_show=cs, overwrite=False)
+    t3 = Table.read(out)
+    for c in range_cols:
+        np.testing.assert_array_equal(np.asarray(t3[c]), np.asarray(t[c]), err_msg=c)

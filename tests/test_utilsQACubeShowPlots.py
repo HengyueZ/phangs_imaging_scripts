@@ -240,6 +240,65 @@ def test_all_nan_cube_skipped_and_error_cached(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+def test_density_all_nan_skipped(tmp_path):
+    """An all-NaN data cube or residual: the density spectra are skipped
+    (no finite value), not failed on NaN axis limits (PR #68 review)."""
+    from phangsPipeline import utilsQA
+    from phangsPipeline import utilsQACubeShow as qacs
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path)
+    nan_resid = _write(tmp_path / "nan_resid.fits",
+                       np.full((8, 20, 24), np.nan, dtype=np.float32), _header(8, 20, 24))
+    cs = qacsp.CubeShowData(cube_file=files["cube_file"], noise_file=files["noise_file"],
+                            mask_file=files["mask_file"], residual_file=nan_resid)
+    for variant in ["r1_stats_per_channel", "r1_stats_per_channel_mask"]:
+        with pytest.raises(utilsQA.QACheckSkipped, match="no finite value in the residual"):
+            qacsp.plot_cube_show_density(infile=files["cube_file"],
+                                         outfile_root=str(tmp_path / variant),
+                                         stage="imaging", cube_show=cs, variant=variant)
+    # The data cube variants are still made
+    assert qacsp.plot_cube_show_density(infile=files["cube_file"],
+                                        outfile_root=str(tmp_path / "c1"), stage="imaging",
+                                        cube_show=cs, variant="c1_stats_per_channel")
+
+    cube = _write(tmp_path / "nan.fits", np.full((3, 10, 12), np.nan, dtype=np.float32),
+                  _header(3, 10, 12))
+    cs = qacsp.CubeShowData(cube_file=cube)
+    for variant in [v[0] for v in qacs.DENSITY_VARIANTS if v[1] == "c1"]:
+        with pytest.raises(utilsQA.QACheckSkipped, match="no finite value in the data"):
+            qacsp.plot_cube_show_density(infile=cube, outfile_root=str(tmp_path / variant),
+                                         stage="imaging", cube_show=cs, variant=variant)
+
+
+def test_density_error_fails_only_that_variant(tmp_path, monkeypatch):
+    """An error in one density spectrum of the second pass fails that
+    check only; the histograms of the same pass are still made."""
+    from phangsPipeline import utilsQACubeShow as qacs
+    from phangsPipeline import utilsQACubeShowPlots as qacsp
+
+    files = _cube_set(tmp_path)
+    orig = qacs._add_channel_density
+
+    def broken(d, i, plane, mask_plane):
+        if d['key'] == 'r1':
+            raise ValueError("density broken")
+        return orig(d, i, plane, mask_plane)
+
+    monkeypatch.setattr(qacs, "_add_channel_density", broken)
+    cs = qacsp.CubeShowData(**files)
+    with pytest.raises(ValueError, match="density broken"):
+        qacsp.plot_cube_show_density(infile=files["cube_file"], outfile_root=str(tmp_path / "r"),
+                                     stage="imaging", cube_show=cs,
+                                     variant="r1_stats_per_channel")
+    assert qacsp.plot_cube_show_density(infile=files["cube_file"],
+                                        outfile_root=str(tmp_path / "c"), stage="imaging",
+                                        cube_show=cs, variant="c1_stats_per_channel")
+    assert qacsp.plot_cube_show_residshisto(infile=files["cube_file"],
+                                            outfile_root=str(tmp_path / "h"), stage="imaging",
+                                            cube_show=cs)
+
+
 def test_empty_quarter_does_not_fail(tmp_path):
     """An inner quarter without finite pixels gives a NaN blue curve;
     as in the original (Python max ignores the NaN fraction when it
