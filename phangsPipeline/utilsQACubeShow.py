@@ -73,11 +73,17 @@ C_LIGHT_KMS = 299792.458
 
 DEFAULT_MAX_SAMPLES = 20000000
 
-# Percentiles (idl_percentile: percent of the data above) that set the
-# x ranges of the histograms: datahisto [99.5, 0.5], datahisto_zoom
-# [90, 10], residshisto max(|p99|, |p1|).
+# Whole-cube percentiles (idl_percentile: percent of the data above)
+# used by the plots: the x ranges of the histograms (datahisto [99.5,
+# 0.5], datahisto_zoom [90, 10], residshisto max(|p99|, |p1|)) and the
+# colour ranges of the cube_show channel maps (c1, r1, n1: [85, 0.5]).
 
-HISTO_PERCENTILES = {'c1': (99.5, 0.5, 90, 10), 'r1': (99, 1)}
+CUBE_PERCENTILES = {'c1': (99.5, 0.5, 90, 10, 85), 'r1': (99, 1, 85, 0.5),
+                    'n1': (85, 0.5)}
+
+# Number of value bins of the density spectra (#30)
+
+DENSITY_NBINS = 1000
 
 
 ##############################################################
@@ -631,6 +637,7 @@ class CubeShowInputs(object):
         self._n1 = None
         self._m1 = None
         self._r1 = None
+        self._pb = None
 
     def __enter__(self):
         return (self)
@@ -670,6 +677,16 @@ class CubeShowInputs(object):
             m1p = np.zeros(self.shape[1:], dtype=bool)
         r1p = self._r1.get_plane(ichan) if self._r1 is not None else None
         return ((c1p, n1p, m1p, r1p))
+
+    def get_pb_plane(self, ichan):
+        """
+        Primary-beam plane of channel ichan as float32 (as the original's
+        driver), or an all-NaN plane if there is no pb cube of the
+        shape of the data cube (the pb is never regridded).
+        """
+        if self._pb is None:
+            return (np.full(self.shape[1:], np.nan, dtype=np.float32))
+        return (np.array(self._pb[ichan], dtype=np.float32))
 
 
 def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
@@ -754,6 +771,8 @@ def load_cube_show_inputs(cube_file, noise_file='', mask_file='',
                                    % (pb_file, pb_shape, ref_shape))
                 else:
                     inputs.files['pb'] = pb_file
+                    _, inputs._pb = inputs._stack.enter_context(
+                        utilsQACubePlots.open_qa_cube(infile=pb_file))
             except Exception as e:
                 logger.warning("Could not open pb cube %s: %s" % (pb_file, str(e)))
     except Exception:
@@ -916,9 +935,12 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
     c1_stats_quarter, c1_stats_nosignal, n1_stats, n1_stats_quarter,
     avn1_stats, avn1_stats_quarter, r1_stats, r1_stats_quarter); and
     avnoise_map. New: 'sampling', the sample size and stride of each
-    whole-cube set (see Sampler), 'max_samples', and c1_percentiles
-    and r1_percentiles (dicts percent -> idl_percentile value, for the
-    x ranges of the histograms, see HISTO_PERCENTILES).
+    whole-cube set (see Sampler), 'max_samples'; c1_percentiles,
+    r1_percentiles and n1_percentiles (dicts percent -> idl_percentile
+    value of the whole cube, for the x ranges of the histograms and
+    the colour ranges of the channel maps, see CUBE_PERCENTILES); and
+    c1_chansum_map, the sum over the channels of the data cube
+    (np.nansum(c1, axis=0) of the original moment-0 map, float32).
 
     Args:
         cube_file (str): Data cube.
@@ -1012,6 +1034,11 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
     n1_sum = None
     n1_count = np.zeros((ny, nx), dtype=np.intp)
 
+    # Sum of the data cube over the channels, as np.nansum(c1, axis=0)
+    # in the moment-0 map of the original: the planes added one by one
+    # in float32, NaN counted as 0
+    c1_sum = np.zeros((ny, nx), dtype=np.float32)
+
     def _add_total(key, values, nkey):
         if values.size:
             tot[key] += float(np.sum(values, dtype=np.float64))
@@ -1081,6 +1108,8 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
             if has_r1:
                 samplers['r1'].add(r1p)
                 samplers['r1_quarter'].add(r1p[qy, qx])
+
+            c1_sum += np.where(c1fin, c1p, np.float32(0))
 
             n1f = np.isfinite(n1p)
             if n1_sum is None:
@@ -1160,20 +1189,19 @@ def compute_cube_show_stats(cube_file=None, noise_file='', mask_file='',
 
     cstr['avnoise_map'] = avn1
 
-    # New: the percentiles that set the x ranges of the histograms
-    # (datahisto, datahisto_zoom, residshisto; the original calls
+    # New: the whole-cube percentiles of the plots (x ranges of the
+    # histograms, colour ranges of the channel maps; the original calls
     # idl_percentile on the full cube in the plot functions). From the
     # same values as the median and rms, so exact unless sampled.
 
-    cstr['c1_percentiles'] = {}
-    c1_values = samplers['c1'].values()
-    for perc in HISTO_PERCENTILES['c1']:
-        cstr['c1_percentiles'][perc] = idl_percentile(c1_values, perc)
-    if has_r1:
-        cstr['r1_percentiles'] = {}
-        r1_values = samplers['r1'].values()
-        for perc in HISTO_PERCENTILES['r1']:
-            cstr['r1_percentiles'][perc] = idl_percentile(r1_values, perc)
+    for key in ('c1', 'r1', 'n1'):
+        if key not in samplers:
+            continue
+        values = samplers[key].values()
+        cstr[key + '_percentiles'] = {perc: idl_percentile(values, perc)
+                                      for perc in CUBE_PERCENTILES[key]}
+
+    cstr['c1_chansum_map'] = c1_sum
 
     cstr['max_samples'] = max_samples
     cstr['sampling'] = {name: s.info() for name, s in samplers.items()}
@@ -1233,25 +1261,146 @@ class _Histogram(object):
                  'counts': self.counts})
 
 
-def compute_cube_show_histograms(inputs, cstr):
+##############################################################
+# Density spectra (#30)
+##############################################################
+
+# The density spectra of plot_all_density_spectra: (file name, cube,
+# inside the mask, zoomed y range)
+
+DENSITY_VARIANTS = [
+    ('c1_stats_per_channel', 'c1', False, False),
+    ('c1_stats_per_channel_zoom', 'c1', False, True),
+    ('c1_stats_per_channel_mask', 'c1', True, False),
+    ('c1_stats_per_channel_zoom_mask', 'c1', True, True),
+    ('r1_stats_per_channel', 'r1', False, False),
+    ('r1_stats_per_channel_mask', 'r1', True, False),
+    ('n1_stats_per_channel', 'n1', False, False),
+    ('n1_stats_per_channel_mask', 'n1', True, False),
+]
+
+
+def has_noise(cstr):
+    """The original driver's has_noise: the noise cube has a finite value."""
+    return (cstr['n1_stats']['ndata'] > 0)
+
+
+def density_variant_applies(cstr, key, has_residual):
     """
-    Exact histograms of the cube_show histogram plots (port of the
-    histogram part of plot_data_histograms, plot_residuals_histogram,
-    plot_noise_cube_histogram and plot_avnoise_histogram), in a second
-    pass over the channels: the range is the exact min and max from
-    compute_cube_show_stats, the number of bins histogram_nbins of the
-    full cube size.
+    As plot_all_density_spectra: the c1 variants always (also the
+    _mask ones without a mask, bug kept, #38), r1 with a residual
+    cube, n1 if the noise cube has a finite value.
+    """
+    if key == 'r1':
+        return (bool(has_residual))
+    if key == 'n1':
+        return (has_noise(cstr))
+    return (True)
+
+
+def density_spectrum_setup(cstr, key, mask, zoom):
+    """
+    Channel range and value range of a density spectrum, as in
+    plot_density_spectrum of the original (IDL logic): all channels,
+    or the emission range for the mask variants; for c1 the range of
+    the per-channel percentiles, for r1 +-1.3 max(r1), for n1
+    [0.6 min(n1), 1.3 max(n1)] (whole cubes: the exact min and max of
+    compute_cube_show_stats, the values of np.nanmax/np.nanmin of the
+    original). Same expressions and types as the original, so the
+    histogram bin edges are the same.
+
+    Returns:
+        tuple: (x0, x1, [y0, y1]), x0 and x1 0-based channel indices,
+        x1 included.
+    """
+    nchans = int(cstr['c1_dims'][2])
+    if mask:
+        x0 = cstr['emission_startchan']
+        x1 = cstr['emission_endchan']
+    else:
+        x0, x1 = 0, nchans - 1
+
+    if key == 'c1':
+        if zoom:
+            ymax = abs(np.nanmax(cstr['c1_chanp1'])) / 5.
+            ymin = np.nanmin(cstr['c1_chanp99']) / 3.
+            ylim = max(ymax, abs(ymin))
+            yr = [-1.25 * ylim, 1.25 * ylim]
+        else:
+            ymin = np.nanmin(cstr['c1_chanp99'])
+            ymax = abs(np.nanmax(cstr['c1_chanp1']))
+            if ymin < 0:
+                yr = [1.25 * ymin, 1.25 * ymax]
+            elif ymin > 0:
+                yr = [0.75 * ymin, 1.25 * ymax]
+            else:
+                yr = [-0.1 * ymax, 1.25 * ymax]
+    elif key == 'r1':
+        ymax = 1.3 * abs(float(cstr['r1_stats']['max']))
+        ymin = -ymax
+        yr = [ymin, ymax]
+    else:
+        ymax = 1.3 * abs(float(cstr['n1_stats']['max']))
+        ymin = 0.6 * float(cstr['n1_stats']['min'])
+        yr = [ymin, ymax]
+    return ((x0, x1, yr))
+
+
+def _add_channel_density(d, i, plane, mask_plane):
+    """One channel of compute_channel_value_density of the original:
+    np.histogram of the finite values with y0 <= v < y1."""
+    y0, y1 = d['yrange']
+    v = plane
+    sel = np.isfinite(v) & (v >= y0) & (v < y1)
+    if mask_plane is not None:
+        sel = sel & mask_plane
+    if not sel.any():
+        return
+    h, _ = np.histogram(v[sel], bins=DENSITY_NBINS, range=(y0, y1))
+    d['density'][i - d['x0']] = h
+
+
+def density_peak_line(density, ylocations):
+    """
+    Port of density_peak_line: the y location (left bin edge, as in
+    the original; #38) of the densest bin of each channel, NaN for
+    channels without values.
+    """
+    pk = np.full(density.shape[0], np.nan)
+    for i in range(density.shape[0]):
+        if density[i].sum() > 0:
+            pk[i] = ylocations[int(np.argmax(density[i]))]
+    return (pk)
+
+
+def compute_cube_show_second_pass(inputs, cstr):
+    """
+    Second pass over the channels, for what needs the results of
+    compute_cube_show_stats:
+
+    - the exact histograms of the cube_show histogram plots (port of
+      the histogram part of plot_data_histograms,
+      plot_residuals_histogram, plot_noise_cube_histogram and
+      plot_avnoise_histogram, #26-#29): the range is the exact min and
+      max from compute_cube_show_stats, the number of bins
+      histogram_nbins of the full cube size;
+    - the density spectra (compute_channel_value_density of the
+      original, #30), for each variant of DENSITY_VARIANTS that
+      applies (see density_spectrum_setup).
 
     Args:
         inputs (CubeShowInputs): The opened inputs (in a with block).
         cstr (dict): compute_cube_show_stats of the same inputs.
 
     Returns:
-        dict: 'data' (counts 'all', 'quarter'), 'resid' ('all',
-        'quarter', 'outside_mask': the residuals outside the mask, as
-        in the original), 'noise' ('all', 'quarter') and 'avnoise'
-        ('all', 'quarter'); each with 'nbins', 'range' and 'edges', or
-        None if the set has no finite value (or no residual cube).
+        dict: 'histograms': 'data' (counts 'all', 'quarter'), 'resid'
+        ('all', 'quarter', 'outside_mask': the residuals outside the
+        mask, as in the original), 'noise' ('all', 'quarter') and
+        'avnoise' ('all', 'quarter'); each with 'nbins', 'range' and
+        'edges', or None if the set has no finite value (or no
+        residual cube). 'density': variant name -> dict with 'x0',
+        'x1', 'yrange', 'density' (channels x0..x1 by DENSITY_NBINS
+        counts) and 'ylocations'; only the variants that apply.
     """
 
     nchans, ny, nx = inputs.shape
@@ -1273,11 +1422,31 @@ def compute_cube_show_histograms(inputs, cstr):
                                     (cstr['n1_stats']['min'], cstr['n1_stats']['max']),
                                     ['all', 'quarter'])
 
-    if hists:
+    dens = {}
+    for name, key, mask, zoom in DENSITY_VARIANTS:
+        if not density_variant_applies(cstr, key, has_residual=inputs.has_residual):
+            continue
+        x0, x1, yr = density_spectrum_setup(cstr, key, mask, zoom)
+        dens[name] = {'key': key, 'mask': mask, 'x0': x0, 'x1': x1, 'yrange': yr,
+                      'density': np.zeros((int(x1 - x0 + 1), DENSITY_NBINS),
+                                          dtype=np.float64)}
+
+    if hists or dens:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             for i in range(nchans):
                 c1p, n1p, m1p, r1p = inputs.get_planes(i)
+                planes = {'c1': c1p, 'n1': n1p, 'r1': r1p}
+                for d in dens.values():
+                    if 'error' not in d and d['x0'] <= i <= d['x1']:
+                        # An error in one density spectrum fails only that
+                        # check (plot_cube_show_density raises it), not the
+                        # histograms computed in the same pass
+                        try:
+                            _add_channel_density(d, i, planes[d['key']],
+                                                 m1p if d['mask'] else None)
+                        except Exception as e:
+                            d['error'] = e
                 if 'data' in hists:
                     hists['data'].add('all', c1p)
                     hists['data'].add('quarter', c1p[qy, qx])
@@ -1306,4 +1475,12 @@ def compute_cube_show_histograms(inputs, cstr):
     out = {}
     for key in ('data', 'resid', 'noise', 'avnoise'):
         out[key] = hists[key].result() if key in hists else None
-    return (out)
+    for d in dens.values():
+        y0, y1 = d['yrange']
+        d['ylocations'] = y0 + np.arange(DENSITY_NBINS) * ((y1 - y0) / float(DENSITY_NBINS))
+    return ({'histograms': out, 'density': dens})
+
+
+def compute_cube_show_histograms(inputs, cstr):
+    """The histograms of compute_cube_show_second_pass."""
+    return (compute_cube_show_second_pass(inputs, cstr)['histograms'])

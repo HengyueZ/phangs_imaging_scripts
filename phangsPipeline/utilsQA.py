@@ -133,7 +133,7 @@ def check_existing_qa_output(outfile_root=None, overwrite=True):
 ##############################################################
 
 def save_qa_plot(fig=None, outfile_root=None, table=None, dpi=QA_DPI,
-                 bbox_inches='tight'):
+                 bbox_inches='tight', transparent=False):
     """
     Save a QA plot to {outfile_root}.png and the plotted data, as an
     astropy Table, to {outfile_root}.ecsv, overwriting existing files
@@ -154,6 +154,9 @@ def save_qa_plot(fig=None, outfile_root=None, table=None, dpi=QA_DPI,
         bbox_inches (str or None, optional): Passed to savefig.
             Defaults to 'tight'; None keeps the figure size (the
             cube_show plots of the original, issue #26).
+        transparent (bool, optional): Passed to savefig. Defaults to
+            False; True for the figures the original saves with a
+            transparent background (step plots, issue #36).
 
     Returns:
         bool: True if the files were written, False if an argument
@@ -187,7 +190,7 @@ def save_qa_plot(fig=None, outfile_root=None, table=None, dpi=QA_DPI,
         if outdir != '' and not os.path.isdir(outdir):
             os.makedirs(outdir)
 
-        fig.savefig(png_file, dpi=dpi, bbox_inches=bbox_inches)
+        fig.savefig(png_file, dpi=dpi, bbox_inches=bbox_inches, transparent=transparent)
         table.write(table_file, format='ascii.ecsv', overwrite=True)
 
     finally:

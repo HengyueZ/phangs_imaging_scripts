@@ -32,14 +32,24 @@ so that the QA of different derivation contexts doesn't overwrite itself.
 The imaging and postprocess stages don't use it.
 
 The imaging and postprocessed cubes also get the "cube_show" plots of
-Annie Hughes' IDL ``phangs_cube_show.pro`` (via Daizhong Liu's port), so far
-the histograms of the data, residual (imaging only), noise and
-channel-averaged noise cubes. They use the derived noise cube (put on the
+Annie Hughes' IDL ``phangs_cube_show.pro`` (via Daizhong Liu's port): the
+histograms of the data, residual (imaging only), noise and
+channel-averaged noise cubes; the density spectra (2D histograms of pixel
+value against channel, with the per-channel statistics on top); the rms
+and noise per channel; the moment-0 map of the whole cube; and one map per
+channel of the data, residual, noise and their ratios (in a sub-directory
+``cube_show_channel_maps``, with one table for the set). Each channel also
+gets a panel figure (imaging: image, residual, residual in the mask, mask
+and primary beam; postprocessed: cube, noise, mask and primary beam), with
+per-channel fluxes, residual rms, noise, masked fraction and maximum
+primary-beam correction in one table, which are then plotted against
+channel (``Plot_diagnostic_info_*``). They use the derived noise cube (put on the
 grid and in the unit of the cube) and a mask (the clean mask for the
 imaging cube if it exists, else the derived strict mask, else the broad
 mask). Their statistics are computed once per cube, reading one channel at
 a time. For very large cubes, the whole-cube median, robust rms and the
-percentiles that set the histogram ranges come from an evenly spread
+percentiles that set the histogram ranges and the channel-map colour
+ranges come from an evenly spread
 sample of at most 2e7 values per set; all other values, the histogram
 counts included, are exact. The sampling is written in the metadata of
 each table.

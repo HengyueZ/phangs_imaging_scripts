@@ -65,6 +65,7 @@ import os
 from . import handlerTemplate
 from . import utilsFilenames
 from . import utilsQA
+from . import utilsQAChannelPanels
 from . import utilsQACubePlots
 from . import utilsQACubeShow
 from . import utilsQACubeShowPlots
@@ -97,6 +98,24 @@ QA_CHECKS = {
         ('residshisto', utilsQACubeShowPlots.plot_cube_show_residshisto),  # issue #27
         ('noisehisto', utilsQACubeShowPlots.plot_cube_show_noisehisto),  # issue #28
         ('avnoisehisto', utilsQACubeShowPlots.plot_cube_show_avnoisehisto),  # issue #29
+        ('c1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel),  # issue #30
+        ('c1_stats_per_channel_zoom', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_zoom),  # issue #30
+        ('c1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_mask),  # issue #30
+        ('c1_stats_per_channel_zoom_mask', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_zoom_mask),  # issue #30
+        ('r1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_r1_stats_per_channel),  # issue #30
+        ('r1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_r1_stats_per_channel_mask),  # issue #30
+        ('n1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_n1_stats_per_channel),  # issue #30
+        ('n1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_n1_stats_per_channel_mask),  # issue #30
+        ('rms_per_channel', utilsQACubeShowPlots.plot_cube_show_rms_per_channel),  # issue #31
+        ('c1mom0', utilsQACubeShowPlots.plot_cube_show_c1mom0),  # issue #32
+        ('c1mom0_sat', utilsQACubeShowPlots.plot_cube_show_c1mom0_sat),  # issue #32
+        ('cube_show_channel_maps', utilsQACubeShowPlots.plot_cube_show_channel_maps),  # issue #33
+        ('imaging_cube_and_mask', utilsQAChannelPanels.plot_channel_panels),  # issue #34
+        ('Plot_diagnostic_info_total_flux_per_channel', utilsQAChannelPanels.plot_diagnostic_info_total_flux_per_channel),  # issue #36
+        ('Plot_diagnostic_info_total_residual_per_channel', utilsQAChannelPanels.plot_diagnostic_info_total_residual_per_channel),  # issue #36
+        ('Plot_diagnostic_info_rms_noise_per_channel', utilsQAChannelPanels.plot_diagnostic_info_rms_noise_per_channel),  # issue #36
+        ('Plot_diagnostic_info_masked_areal_fraction', utilsQAChannelPanels.plot_diagnostic_info_masked_areal_fraction),  # issue #36
+        ('Plot_diagnostic_info_max_pbcorr', utilsQAChannelPanels.plot_diagnostic_info_max_pbcorr),  # issue #36
         ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'postprocess': [
@@ -107,6 +126,21 @@ QA_CHECKS = {
         ('datahisto_zoom', utilsQACubeShowPlots.plot_cube_show_datahisto_zoom),  # issue #26
         ('noisehisto', utilsQACubeShowPlots.plot_cube_show_noisehisto),  # issue #28
         ('avnoisehisto', utilsQACubeShowPlots.plot_cube_show_avnoisehisto),  # issue #29
+        ('c1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel),  # issue #30
+        ('c1_stats_per_channel_zoom', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_zoom),  # issue #30
+        ('c1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_mask),  # issue #30
+        ('c1_stats_per_channel_zoom_mask', utilsQACubeShowPlots.plot_cube_show_c1_stats_per_channel_zoom_mask),  # issue #30
+        ('n1_stats_per_channel', utilsQACubeShowPlots.plot_cube_show_n1_stats_per_channel),  # issue #30
+        ('n1_stats_per_channel_mask', utilsQACubeShowPlots.plot_cube_show_n1_stats_per_channel_mask),  # issue #30
+        ('rms_per_channel', utilsQACubeShowPlots.plot_cube_show_rms_per_channel),  # issue #31
+        ('c1mom0', utilsQACubeShowPlots.plot_cube_show_c1mom0),  # issue #32
+        ('c1mom0_sat', utilsQACubeShowPlots.plot_cube_show_c1mom0_sat),  # issue #32
+        ('cube_show_channel_maps', utilsQACubeShowPlots.plot_cube_show_channel_maps),  # issue #33
+        ('postprocess_cubes', utilsQAChannelPanels.plot_channel_panels),  # issue #35
+        ('Plot_diagnostic_info_total_flux_per_channel', utilsQAChannelPanels.plot_diagnostic_info_total_flux_per_channel),  # issue #36
+        ('Plot_diagnostic_info_rms_noise_per_channel', utilsQAChannelPanels.plot_diagnostic_info_rms_noise_per_channel),  # issue #36
+        ('Plot_diagnostic_info_masked_areal_fraction', utilsQAChannelPanels.plot_diagnostic_info_masked_areal_fraction),  # issue #36
+        ('Plot_diagnostic_info_max_pbcorr', utilsQAChannelPanels.plot_diagnostic_info_max_pbcorr),  # issue #36
         ('summary', utilsQACubePlots.plot_summary),  # issue #14
     ],
     'derived': [
@@ -121,12 +155,21 @@ QA_CHECKS = {
     ],
 }
 
-# The cube_show checks (issues #25-#36): they share the statistics of
+# The cube_show checks (issues #25-#36, and the per-channel panels
+# and step plots, #34-#36): they share the statistics of
 # their cube (utilsQACubeShowPlots.CubeShowData), computed once per
 # cube when the first of them runs (decided 2026-12-14, QA_PLAN §9)
 
 CUBE_SHOW_CHECKS = ['datahisto', 'datahisto_zoom', 'residshisto', 'noisehisto',
-                    'avnoisehisto']
+                    'avnoisehisto', 'c1_stats_per_channel', 'c1_stats_per_channel_zoom',
+                    'c1_stats_per_channel_mask', 'c1_stats_per_channel_zoom_mask',
+                    'r1_stats_per_channel', 'r1_stats_per_channel_mask',
+                    'n1_stats_per_channel', 'n1_stats_per_channel_mask',
+                    'rms_per_channel', 'c1mom0', 'c1mom0_sat', 'cube_show_channel_maps',
+                    'imaging_cube_and_mask', 'postprocess_cubes']
+CUBE_SHOW_CHECKS += ['Plot_diagnostic_info_' + t for t in [
+    'total_flux_per_channel', 'total_residual_per_channel', 'rms_noise_per_channel',
+    'masked_areal_fraction', 'max_pbcorr']]
 
 
 class _FailedCubeShowInputs(object):
