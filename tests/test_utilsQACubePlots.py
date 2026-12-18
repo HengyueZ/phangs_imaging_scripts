@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from astropy.table import Table
 
-from .qa_test_utils import write_test_cube
+from .qa_test_utils import write_test_cube, write_test_multibeam_cube
 
 
 def test_plot_cube_statistics_postprocess(tmp_path):
@@ -272,6 +272,156 @@ def test_plot_beam_info_postprocess_and_no_beam(tmp_path):
             infile=nobeam, outfile_root=str(tmp_path / "qa2" / "beam_info"),
             stage="postprocess")
     assert not os.path.exists(tmp_path / "qa2" / "beam_info.png")
+
+
+# Per-channel beams (issue #8): the second channel has the largest area
+# (0.5 x 0.35), larger than the first (0.6 x 0.25) although its major
+# axis is smaller; the third channel has no valid beam
+MULTIBEAM = [(0.6, 0.25, 10.0), (0.5, 0.35, -20.0), (np.nan, np.nan, 0.0)]
+
+
+def test_get_beam_info_per_channel_beams(tmp_path):
+    """A cube with a BEAMS table gets its largest-area valid beam (#8)."""
+
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "multibeam.fits")
+    write_test_multibeam_cube(infile, MULTIBEAM)
+
+    beam_info = utilsQACubePlots.get_beam_info(infile=infile)
+    assert beam_info["beam_source"] == "BEAMS table"
+    assert beam_info["n_beams"] == 2
+    assert beam_info["bmaj_arcsec"] == pytest.approx(0.5, rel=1e-6)
+    assert beam_info["bmin_arcsec"] == pytest.approx(0.35, rel=1e-6)
+    assert beam_info["bpa_deg"] == pytest.approx(-20.0, rel=1e-6)
+    assert beam_info["pix1_arcsec"] == pytest.approx(0.1)
+
+    # A header beam is used as before, with one beam
+    single = str(tmp_path / "single.fits")
+    write_test_cube(single, beam=(0.4 / 3600.0, 0.3 / 3600.0, 30.0))
+    beam_info = utilsQACubePlots.get_beam_info(infile=single)
+    assert beam_info["beam_source"] == "header"
+    assert beam_info["n_beams"] == 1
+
+    # No beam at all: 0, as in the original
+    nobeam = str(tmp_path / "nobeam.fits")
+    write_test_cube(nobeam)
+    beam_info = utilsQACubePlots.get_beam_info(infile=nobeam)
+    assert beam_info["beam_source"] == "none"
+    assert beam_info["n_beams"] == 0
+    assert beam_info["bmaj_arcsec"] == 0.0
+
+
+def test_get_beam_info_bpa_unit_label_ignored(tmp_path):
+    """BPA is read in degrees even if the column says 'rad', as CASA writes it (#8, #79)."""
+
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "casa_rad.fits")
+    write_test_multibeam_cube(infile, [(0.3101917, 0.22689213, 83.87169)] * 3, bpa_unit="rad")
+
+    beam_info = utilsQACubePlots.get_beam_info(infile=infile)
+    assert beam_info["bpa_deg"] == pytest.approx(83.87169, rel=1e-6)
+    assert beam_info["n_beams"] == 3
+
+
+def test_get_beam_info_no_valid_channel_beam(tmp_path):
+    """A BEAMS table without any valid beam gives no beam (#8)."""
+
+    from phangsPipeline import utilsQA, utilsQACubePlots
+
+    infile = str(tmp_path / "badbeams.fits")
+    write_test_multibeam_cube(infile, [(np.nan, np.nan, 0.0), (0.0, 0.0, 0.0), (0.5, np.nan, 0.0)])
+
+    beam_info = utilsQACubePlots.get_beam_info(infile=infile)
+    assert beam_info["beam_source"] == "none"
+    assert beam_info["bmaj_arcsec"] == 0.0
+    with pytest.raises(utilsQA.QACheckSkipped):
+        utilsQACubePlots.plot_beam_info(
+            infile=infile, outfile_root=str(tmp_path / "qa" / "beam_info"), stage="imaging")
+
+
+def test_plot_beam_info_per_channel_beams(tmp_path, monkeypatch):
+    """The imaging beam_info plot is made for a cube with per-channel beams (#8)."""
+
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "multibeam.fits")
+    write_test_multibeam_cube(infile, MULTIBEAM)
+    outfile_root = str(tmp_path / "qa" / "beam_info")
+
+    texts = {}
+    savefig = plt.Figure.savefig
+
+    def record(fig, *args, **kwargs):
+        ax = fig.axes[0]
+        texts["title"] = ax.get_title()
+        texts["box"] = ax.texts[0].get_text()
+        return savefig(fig, *args, **kwargs)
+
+    monkeypatch.setattr(plt.Figure, "savefig", record)
+
+    png_file = utilsQACubePlots.plot_beam_info(
+        infile=infile, outfile_root=outfile_root, stage="imaging")
+
+    assert os.path.isfile(png_file)
+    table = Table.read(outfile_root + ".ecsv")
+    assert table["bmaj_arcsec"][0] == pytest.approx(0.5, rel=1e-6)
+    assert table["bmin_arcsec"][0] == pytest.approx(0.35, rel=1e-6)
+    assert table["bpa_deg"][0] == pytest.approx(-20.0, rel=1e-6)
+    beam_area = np.pi * 0.5 * 0.35 / (4 * np.log(2))
+    assert table["beam_area_pix"][0] == pytest.approx(beam_area / 0.01, rel=1e-5)
+    assert table.meta["beam_source"] == "BEAMS table"
+    assert table.meta["n_beams"] == 2
+    assert "largest of 2 channel beams" in texts["title"]
+    assert "Largest of 2 channel beams" in texts["box"]
+
+
+def test_plot_beam_info_header_beam_has_no_note(tmp_path, monkeypatch):
+    """A single header beam is labelled as before, with beam_source 'header' (#8)."""
+
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "cube.fits")
+    write_test_cube(infile, beam=(0.32 / 3600.0, 0.32 / 3600.0, 0.0))
+    outfile_root = str(tmp_path / "qa" / "beam_info")
+
+    titles = []
+    savefig = plt.Figure.savefig
+
+    def record(fig, *args, **kwargs):
+        titles.append(fig.axes[0].get_title())
+        return savefig(fig, *args, **kwargs)
+
+    monkeypatch.setattr(plt.Figure, "savefig", record)
+    utilsQACubePlots.plot_beam_info(infile=infile, outfile_root=outfile_root, stage="postprocess")
+
+    assert "channel beams" not in titles[0]
+    table = Table.read(outfile_root + ".ecsv")
+    assert table.meta["beam_source"] == "header"
+    assert table.meta["n_beams"] == 1
+
+
+def test_summary_per_channel_beams(tmp_path):
+    """The cube summary shows the largest channel beam and says so (#8)."""
+
+    from phangsPipeline import utilsQACubePlots
+
+    infile = str(tmp_path / "multibeam.fits")
+    write_test_multibeam_cube(infile, MULTIBEAM)
+
+    info = utilsQACubePlots.get_summary_info(infile=infile, stage="imaging")
+    assert info["beam_maj_arcsec"] == pytest.approx(0.5, rel=1e-6)
+    assert info["beam_source"] == "BEAMS table"
+
+    summary_text, _, shown = utilsQACubePlots.get_summary_text(
+        infile=infile, stage="imaging", info=info, associated={})
+    assert 'Beam: 0.500" x 0.350" @ -20.0° (largest of 2 channel beams)\n' in summary_text
+    assert shown["bmaj_arcsec"] == pytest.approx(0.5, rel=1e-6)
 
 
 def test_get_pixel_scales_arcsec(tmp_path):
