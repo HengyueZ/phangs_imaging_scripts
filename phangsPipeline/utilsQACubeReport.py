@@ -147,6 +147,11 @@ class StreamingStatistics(object):
     in the original's order, so the values are identical; otherwise
     mean, std and sum come from float64 running sums (Chan's update
     for the variance) and the median and percentiles from the sample.
+
+    A cube without finite values gives compute_statistics of an
+    empty set (n_valid 0 and NaN values, no n_total, n_nan or
+    percentiles: masked in the quality_metrics table), as the
+    original.
     """
 
     def __init__(self, max_samples=utilsQACubeShow.DEFAULT_MAX_SAMPLES):
@@ -346,9 +351,10 @@ def plot_channel_images(
     the colour bar is labelled with BUNIT (K for the postprocessed
     cubes), not always "Flux (Jy/beam)"; with overwrite=False the set
     is kept only if the table and every expected channel_NNNN.png
-    exist (missing images are made), not if the directory holds at
-    least nchan PNGs, whatever they are; images of channels beyond
-    the cube's (from an older cube) are removed.
+    exist, not if the directory holds at least nchan PNGs, whatever
+    they are; an incomplete set is drawn again in full, so all images
+    share the colour range of the table (review of #77); images of
+    channels beyond the cube's (from an older cube) are removed.
 
     Deviations: the cube is read one channel at a time (twice: the
     percentiles, then the images); the percentiles come from
@@ -369,6 +375,9 @@ def plot_channel_images(
         return (None)
 
     table_file = check_existing_qa_table(outfile_root=outfile_root, overwrite=True)
+    if table_file is None:
+        logger.error("Need an output file root")
+        return (None)
     png_dir = outfile_root
 
     if infile is None or not os.path.isfile(infile):
@@ -425,9 +434,6 @@ def plot_channel_images(
                 output_png = os.path.join(png_dir, png_name)
                 vel = float(velocities[ichan])
                 rows.append((ichan, vel, png_name))
-
-                if os.path.isfile(output_png) and not overwrite:
-                    continue
 
                 fig = plt.figure(figsize=(8, 7))
                 try:
@@ -670,7 +676,9 @@ def compute_cube_quality_metrics(infile=None, residual_file=None, mask_file=None
     any pixel is masked); with a pb of the cube's shape
     max_pb_correction (1 / smallest positive pb); with a residual
     rms_residual and peak_snr. An associated file that can't be read
-    drops only what needs it (_associated).
+    drops only what needs it (_associated); the shape checks note
+    their errors in info['mask_shape'] and info['pb_shape'] (review
+    of #77), so they don't replace the sampling of a set.
 
     Fixed (#64): rms_residual (sqrt(nanmean(residual**2)), the
     original's formula) and peak_snr (largest value of the cube over
@@ -706,7 +714,7 @@ def compute_cube_quality_metrics(infile=None, residual_file=None, mask_file=None
         if st is not None:
             groups.append(('mask', st.result()))
             info['mask'] = st.info()
-            mask_same = _associated('mask', info, _cube_shape, mask_file) == shape
+            mask_same = _associated('mask_shape', info, _cube_shape, mask_file) == shape
 
     # The data pass: the cube's own statistics, and the sums with the
     # mask (same shape only)
@@ -750,7 +758,7 @@ def compute_cube_quality_metrics(infile=None, residual_file=None, mask_file=None
             st, pbmin = res
             groups.append(('pb', st.result()))
             info['pb'] = st.info()
-            if _associated('pb', info, _cube_shape, pb_file) == shape:
+            if _associated('pb_shape', info, _cube_shape, pb_file) == shape:
                 metrics['max_pb_correction'] = float(1.0 / pbmin) if pbmin is not None else np.nan
 
     if noise_file and os.path.isfile(noise_file):
@@ -820,7 +828,11 @@ def compute_postprocess_quality_metrics(infile=None, pb_file=None, imaging_file=
     original, so for a trimmed postprocessed cube (or a +tp config,
     which has no imaging cube of that name) this row is in practice
     never made. An associated file that can't be read drops only what
-    needs it (_associated).
+    needs it (_associated); a pb whose data can't be read during the
+    data pass drops sum_times_pb and max_pb_correction, noted in
+    info['sum_times_pb'] (review of #77). The shape checks note their
+    errors in info['<name>_shape'], so they don't replace the
+    sampling of a set.
 
     Fixed (#64): the sum of cube x pb is named sum_times_pb (the sum
     of the pixel values without the primary-beam correction, in
@@ -836,27 +848,45 @@ def compute_postprocess_quality_metrics(infile=None, pb_file=None, imaging_file=
     groups, metrics, info = [], {}, {}
 
     pb_same = bool(pb_file and os.path.isfile(pb_file)
-                   and _associated('pb', info, _cube_shape, pb_file) == shape)
+                   and _associated('pb_shape', info, _cube_shape, pb_file) == shape)
 
     cube = StreamingStatistics(max_samples=max_samples)
     flux_pb = 0.0
+
+    def _pb_read_error(e):
+        # An unreadable pb drops only sum_times_pb and
+        # max_pb_correction; the cube's statistics are still made
+        # (review of #77)
+        logger.warning("quality_metrics: pb file not used for sum_times_pb (%r)" % e)
+        info['sum_times_pb'] = {'error': repr(e)}
+
     import contextlib
     with utilsQACubePlots.open_qa_cube(infile=infile) as (header, data), \
             contextlib.ExitStack() as stack:
         planes_pb = None
         if pb_same:
-            _, planes_pb = stack.enter_context(utilsQACubePlots.open_qa_cube(infile=pb_file))
+            try:
+                _, planes_pb = stack.enter_context(
+                    utilsQACubePlots.open_qa_cube(infile=pb_file))
+            except Exception as e:
+                _pb_read_error(e)
+                planes_pb, pb_same = None, False
         for ichan in range(data.shape[0]):
             plane = np.array(data[ichan])
             cube.add(plane)
             if planes_pb is not None:
-                prod = plane.astype(np.float64) * np.array(planes_pb[ichan], dtype=np.float64)
-                flux_pb += float(np.nansum(prod))
+                try:
+                    pb_plane = np.array(planes_pb[ichan], dtype=np.float64)
+                except Exception as e:
+                    _pb_read_error(e)
+                    planes_pb, pb_same = None, False
+                    continue
+                flux_pb += float(np.nansum(plane.astype(np.float64) * pb_plane))
 
     groups.append(('postprocess', cube.result()))
     info['postprocess'] = cube.info()
 
-    if pb_file and os.path.isfile(pb_file) and 'pb' not in info:
+    if pb_file and os.path.isfile(pb_file):
         res = _associated('pb', info, _pb_statistics, pb_file, max_samples)
         if res is not None:
             st, pbmin = res
@@ -870,7 +900,7 @@ def compute_postprocess_quality_metrics(infile=None, pb_file=None, imaging_file=
     # a trimmed postprocessed cube never has it (nor a +tp config an
     # imaging cube of that name), so on real data this row is not made.
     if imaging_file and os.path.isfile(imaging_file) \
-            and _associated('imaging', info, _cube_shape, imaging_file) == shape:
+            and _associated('imaging_shape', info, _cube_shape, imaging_file) == shape:
         st = _associated('imaging', info, _file_statistics, imaging_file, max_samples)
         if st is not None:
             groups.append(('imaging', st.result()))
@@ -1043,7 +1073,7 @@ def write_quality_metrics(
         groups, metrics, info = compute_derived_quality_metrics(infile=infile,
                                                                 fov_file=fov_file)
         meta['res_tag'] = res_tag
-        for key in ('fov_file', 'mask_coverage'):
+        for key in ('product_type', 'fov_file', 'mask_coverage'):
             if key in info:
                 meta[key] = info.pop(key)
     else:

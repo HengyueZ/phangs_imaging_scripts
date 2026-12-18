@@ -87,9 +87,14 @@ practice not made (the stages will be compared by the postprocess checks).
 Each derived map gets its ``quality_metrics.ecsv`` too (the statistics of
 every channel of a cube; for a mask also ``mask_coverage``, the fraction of
 the field of view with at least one masked channel, ``n_masked_pixels`` and
-``n_fov_pixels``). An associated file that cannot be read drops only what
-needs it (logged, and noted in the ``sampling`` metadata). The original's
-errors in these products are fixed (issues #62 to #64; see the module
+``n_fov_pixels``; the product type is in the metadata). A set without
+finite values has ``n_valid`` 0 and NaN statistics; its ``n_total``,
+``n_nan`` and percentiles are left empty, as in the original. An
+associated file that cannot be read drops only what needs it (logged, and
+noted in the ``sampling`` metadata: under the file's name, under
+``<name>_shape`` for a failed shape check, or under ``sum_times_pb`` if the
+primary beam of a postprocessed cube cannot be read with the cube). The
+original's errors in these products are fixed (issues #62 to #64; see the module
 ``utilsQACubeReport``).
 
 Existing plots are remade by default (``overwrite=True``), because the QA

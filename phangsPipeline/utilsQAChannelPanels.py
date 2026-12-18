@@ -471,8 +471,6 @@ def plot_channel_panels(
             again, also the PNGs that exist.
     """
 
-    from astropy.table import Table
-
     if outfile_root is None:
         logger.error("Need an output file root.")
         return (None)

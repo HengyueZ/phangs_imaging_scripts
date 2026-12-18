@@ -281,7 +281,10 @@ def test_quality_metrics_bad_associated_file(tmp_path, caplog):
         pb_file=str(bad), imaging_file=str(bad), max_samples=None)
     stats, metrics, t = _metrics(out)
     assert list(t["name"]) == ["postprocess"] and metrics == {}
-    assert "error" in t.meta["sampling"]["pb"] and "error" in t.meta["sampling"]["imaging"]
+    # The shape checks note their errors under '<name>_shape' (review of #77)
+    samp = t.meta["sampling"]
+    assert "error" in samp["pb"] and "error" in samp["pb_shape"]
+    assert "error" in samp["imaging_shape"] and "imaging" not in samp
 
 
 def test_postprocess_quality_metrics(tmp_path):
@@ -376,3 +379,151 @@ def test_derived_all_channels(tmp_path):
     t = Table.read(qacr.write_quality_metrics(infile=f, outfile_root=str(tmp_path / "n"),
                                               stage="derived"))
     assert len(t) == 1 + 103 and list(t["channel"][1:]) == list(range(103))
+
+
+def _truncated_pb(tmp_path, nchan=8, ny=20, nx=24, keep=2):
+    """A pb whose header is valid but whose data stop after `keep`
+    channels: the header (shape) can be read, the later channels can't."""
+    f = _pb(tmp_path, nchan=nchan, ny=ny, nx=nx, name="truncated_pb.fits")
+    hdr_bytes = len(fits.getheader(f).tostring())
+    with open(f, "r+b") as fh:
+        fh.truncate(hdr_bytes + keep * ny * nx * 4)
+    return f
+
+
+def test_postprocess_quality_metrics_unreadable_pb_data(tmp_path, caplog):
+    """A pb with a valid header but unreadable data: the cube's own
+    statistics are still written, the pb error is recorded, and only
+    the metrics that need the pb are dropped (review of #77)."""
+    from phangsPipeline import utilsQACubeReport as qacr
+
+    files = _cube_set(tmp_path)
+    pb = _truncated_pb(tmp_path)
+    assert qacr._cube_shape(pb) == qacr._cube_shape(files["cube_file"])
+    out = qacr.write_quality_metrics(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "qm_trunc"),
+        stage="postprocess", pb_file=pb, max_samples=None)
+    stats, metrics, t = _metrics(out)
+    assert list(t["name"]) == ["postprocess"]
+    assert _same(stats["postprocess"], qacr.compute_statistics(fits.getdata(files["cube_file"])))
+    assert metrics == {}
+    assert "error" in t.meta["sampling"]["sum_times_pb"]
+    assert "error" in t.meta["sampling"]["pb"]
+    assert "pb file not used for sum_times_pb" in caplog.text
+
+
+def test_postprocess_quality_metrics_pb_open_error(tmp_path, monkeypatch):
+    """The pb can't be opened for the data pass: the same (review of #77)."""
+    from phangsPipeline import utilsQACubePlots
+    from phangsPipeline import utilsQACubeReport as qacr
+
+    files = _cube_set(tmp_path)
+    pb = _pb(tmp_path)
+    orig = utilsQACubePlots.open_qa_cube
+
+    def fake_open(infile=None, **kwargs):
+        if infile == pb:
+            raise OSError("cannot open pb")
+        return orig(infile=infile, **kwargs)
+
+    monkeypatch.setattr(utilsQACubePlots, "open_qa_cube", fake_open)
+    out = qacr.write_quality_metrics(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "qm_open"),
+        stage="postprocess", pb_file=pb, max_samples=None)
+    stats, metrics, t = _metrics(out)
+    assert list(t["name"]) == ["postprocess"]
+    assert "sum_times_pb" not in metrics and "max_pb_correction" not in metrics
+    assert "cannot open pb" in t.meta["sampling"]["sum_times_pb"]["error"]
+
+
+def test_quality_metrics_shape_errors_in_separate_keys(tmp_path, monkeypatch):
+    """A failed shape check of the mask or pb is noted under
+    '<name>_shape': the sampling of the set is kept, and the pb
+    statistics of a postprocessed cube are still made (review of #77)."""
+    from phangsPipeline import utilsQACubeReport as qacr
+
+    files = _cube_set(tmp_path)
+    pb = _pb(tmp_path)
+    orig = qacr._cube_shape
+
+    def fake_shape(infile):
+        if infile in (files["mask_file"], pb):
+            raise ValueError("bad header")
+        return orig(infile)
+
+    monkeypatch.setattr(qacr, "_cube_shape", fake_shape)
+
+    out = qacr.write_quality_metrics(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "qm_img"), stage="imaging",
+        mask_file=files["mask_file"], pb_file=pb, max_samples=None)
+    stats, metrics, t = _metrics(out)
+    samp = t.meta["sampling"]
+    assert list(t["name"]) == ["mask", "pb", "imaging"]
+    assert samp["mask"]["exact"] and "error" not in samp["mask"]
+    assert samp["pb"]["exact"] and "error" not in samp["pb"]
+    assert "error" in samp["mask_shape"] and "error" in samp["pb_shape"]
+    assert metrics == {}
+
+    out = qacr.write_quality_metrics(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "qm_pp"), stage="postprocess",
+        pb_file=pb, max_samples=None)
+    stats, metrics, t = _metrics(out)
+    samp = t.meta["sampling"]
+    assert list(t["name"]) == ["postprocess", "pb"]
+    assert _same(stats["pb"], qacr.compute_statistics(fits.getdata(pb)))
+    assert samp["pb"]["exact"] and "error" in samp["pb_shape"]
+    assert metrics == {}
+
+
+def test_channel_images_incomplete_set_redrawn_in_full(tmp_path, monkeypatch):
+    """overwrite=False with an incomplete set: every image is drawn
+    again, so all share the colour range of the table (review of #77)."""
+    import matplotlib.figure
+    from phangsPipeline import utilsQACubeReport as qacr
+
+    files = _cube_set(tmp_path, nchan=3)
+    root = str(tmp_path / "channel_images")
+    qacr.plot_channel_images(infile=files["cube_file"], outfile_root=root,
+                             stage="postprocess", max_samples=None)
+    # A new cube with another colour range, and one image missing
+    data = fits.getdata(files["cube_file"])
+    fits.writeto(files["cube_file"], data * 10, fits.getheader(files["cube_file"]),
+                 overwrite=True)
+    os.remove(os.path.join(root, "channel_0001.png"))
+
+    saved = []
+    orig = matplotlib.figure.Figure.savefig
+
+    def spy(self, fname, *args, **kwargs):
+        saved.append(os.path.basename(str(fname)))
+        return orig(self, fname, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", spy)
+    out = qacr.plot_channel_images(infile=files["cube_file"], outfile_root=root,
+                                   stage="postprocess", overwrite=False, max_samples=None)
+    assert sorted(saved) == ["channel_%04d.png" % k for k in range(3)]
+    t = Table.read(out)
+    valid = (data * 10)[np.isfinite(data)]
+    assert t.meta["vmin"] == float(np.percentile(valid, 2))
+
+
+def test_channel_images_no_outfile_root(tmp_path):
+    """outfile_root=None: an error, not a TypeError (review of #77)."""
+    from phangsPipeline import utilsQACubeReport as qacr
+
+    files = _cube_set(tmp_path, nchan=2)
+    assert qacr.plot_channel_images(infile=files["cube_file"], outfile_root=None,
+                                    stage="postprocess") is None
+
+
+def test_derived_quality_metrics_product_type_in_meta(tmp_path):
+    """The product type is in the table metadata, not in 'sampling'
+    (review of #77)."""
+    from phangsPipeline import utilsQACubeReport as qacr
+
+    files = _cube_set(tmp_path, nchan=3)
+    out = qacr.write_quality_metrics(infile=files["cube_file"],
+                                     outfile_root=str(tmp_path / "d"), stage="derived")
+    t = Table.read(out)
+    assert "product_type" in t.meta
+    assert "product_type" not in t.meta["sampling"]
