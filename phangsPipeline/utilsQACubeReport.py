@@ -648,7 +648,8 @@ def compute_cube_quality_metrics(infile=None, residual_file=None, mask_file=None
     padding included: bug kept, #64) and rms_in_mask (if any pixel
     is masked); with a pb of the cube's shape max_pb_correction
     (1 / smallest positive pb). rms_residual and peak_snr are never
-    computed, as in the original (bug kept, #64).
+    computed, as in the original (bug kept, #64). An associated file
+    that can't be read drops only what needs it (_associated).
 
     Returns:
         tuple: (groups, metrics, info): groups is a list of (name,
@@ -661,16 +662,18 @@ def compute_cube_quality_metrics(infile=None, residual_file=None, mask_file=None
     groups, metrics, info = [], {}, {}
 
     if residual_file and os.path.isfile(residual_file):
-        st = _file_statistics(residual_file, max_samples)
-        groups.append(('residual', st.result()))
-        info['residual'] = st.info()
+        st = _associated('residual', info, _file_statistics, residual_file, max_samples)
+        if st is not None:
+            groups.append(('residual', st.result()))
+            info['residual'] = st.info()
 
     mask_same = False
     if mask_file and os.path.isfile(mask_file):
-        st = _file_statistics(mask_file, max_samples)
-        groups.append(('mask', st.result()))
-        info['mask'] = st.info()
-        mask_same = _cube_shape(mask_file) == shape
+        st = _associated('mask', info, _file_statistics, mask_file, max_samples)
+        if st is not None:
+            groups.append(('mask', st.result()))
+            info['mask'] = st.info()
+            mask_same = _associated('mask', info, _cube_shape, mask_file) == shape
 
     # The data pass: the cube's own statistics, and the sums with the
     # mask (same shape only)
@@ -706,16 +709,19 @@ def compute_cube_quality_metrics(infile=None, residual_file=None, mask_file=None
         metrics['masked_fraction'] = float(n_masked / n_pix)
 
     if pb_file and os.path.isfile(pb_file):
-        st, pbmin = _pb_statistics(pb_file, max_samples)
-        groups.append(('pb', st.result()))
-        info['pb'] = st.info()
-        if _cube_shape(pb_file) == shape:
-            metrics['max_pb_correction'] = float(1.0 / pbmin) if pbmin is not None else np.nan
+        res = _associated('pb', info, _pb_statistics, pb_file, max_samples)
+        if res is not None:
+            st, pbmin = res
+            groups.append(('pb', st.result()))
+            info['pb'] = st.info()
+            if _associated('pb', info, _cube_shape, pb_file) == shape:
+                metrics['max_pb_correction'] = float(1.0 / pbmin) if pbmin is not None else np.nan
 
     if noise_file and os.path.isfile(noise_file):
-        st = _file_statistics(noise_file, max_samples)
-        groups.append(('noise', st.result()))
-        info['noise'] = st.info()
+        st = _associated('noise', info, _file_statistics, noise_file, max_samples)
+        if st is not None:
+            groups.append(('noise', st.result()))
+            info['noise'] = st.info()
 
     groups.append(('imaging', cube.result()))
     info['imaging'] = cube.info()
@@ -725,6 +731,22 @@ def compute_cube_quality_metrics(infile=None, residual_file=None, mask_file=None
         metrics['rms_in_mask'] = float(np.sqrt(sq_in / n_in)) if n_in > 0 else np.nan
 
     return (groups, metrics, info)
+
+
+def _associated(name, info, func, *args):
+    """
+    func(*args) for an associated file (residual, mask, pb, noise,
+    parent imaging cube) of quality_metrics: an error drops only what
+    needs that file, is logged, and is noted in info[name] (review of
+    #69); the cube's own statistics are still written. Returns None
+    on an error.
+    """
+    try:
+        return (func(*args))
+    except Exception as e:
+        logger.warning("quality_metrics: %s file not used (%r)" % (name, e))
+        info[name] = {'error': repr(e)}
+        return (None)
 
 
 def _pb_statistics(pb_file, max_samples):
@@ -754,8 +776,12 @@ def compute_postprocess_quality_metrics(infile=None, pb_file=None, imaging_file=
     shape max_pb_correction and flux_pb_corrected (the sum of cube x
     pb, which undoes the pb correction of the cube: bug kept, #64);
     with an imaging cube of the same shape its statistics
-    ('imaging'). The comparison with the imaging cube is not ported
-    (see the module docstring).
+    ('imaging'): only then, as in the original, so for a trimmed
+    postprocessed cube (or a +tp config, which has no imaging cube of
+    that name) this row is in practice never made. The comparison
+    with the imaging cube is not ported (see the module docstring).
+    An associated file that can't be read drops only what needs it
+    (_associated).
 
     Returns:
         tuple: (groups, metrics, info), as compute_cube_quality_metrics.
@@ -764,7 +790,8 @@ def compute_postprocess_quality_metrics(infile=None, pb_file=None, imaging_file=
     shape = _cube_shape(infile)
     groups, metrics, info = [], {}, {}
 
-    pb_same = bool(pb_file and os.path.isfile(pb_file) and _cube_shape(pb_file) == shape)
+    pb_same = bool(pb_file and os.path.isfile(pb_file)
+                   and _associated('pb', info, _cube_shape, pb_file) == shape)
 
     cube = StreamingStatistics(max_samples=max_samples)
     flux_pb = 0.0
@@ -784,18 +811,25 @@ def compute_postprocess_quality_metrics(infile=None, pb_file=None, imaging_file=
     groups.append(('postprocess', cube.result()))
     info['postprocess'] = cube.info()
 
-    if pb_file and os.path.isfile(pb_file):
-        st, pbmin = _pb_statistics(pb_file, max_samples)
-        groups.append(('pb', st.result()))
-        info['pb'] = st.info()
-        if pb_same:
-            metrics['max_pb_correction'] = float(1.0 / pbmin) if pbmin is not None else np.nan
-            metrics['flux_pb_corrected'] = flux_pb
+    if pb_file and os.path.isfile(pb_file) and 'pb' not in info:
+        res = _associated('pb', info, _pb_statistics, pb_file, max_samples)
+        if res is not None:
+            st, pbmin = res
+            groups.append(('pb', st.result()))
+            info['pb'] = st.info()
+            if pb_same:
+                metrics['max_pb_correction'] = float(1.0 / pbmin) if pbmin is not None else np.nan
+                metrics['flux_pb_corrected'] = flux_pb
 
-    if imaging_file and os.path.isfile(imaging_file) and _cube_shape(imaging_file) == shape:
-        st = _file_statistics(imaging_file, max_samples)
-        groups.append(('imaging', st.result()))
-        info['imaging'] = st.info()
+    # Only for an imaging cube of the same shape, as in the original:
+    # a trimmed postprocessed cube never has it (nor a +tp config an
+    # imaging cube of that name), so on real data this row is not made.
+    if imaging_file and os.path.isfile(imaging_file) \
+            and _associated('imaging', info, _cube_shape, imaging_file) == shape:
+        st = _associated('imaging', info, _file_statistics, imaging_file, max_samples)
+        if st is not None:
+            groups.append(('imaging', st.result()))
+            info['imaging'] = st.info()
 
     return (groups, metrics, info)
 

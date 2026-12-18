@@ -126,10 +126,21 @@ def test_channel_images(tmp_path):
     with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
         qacr.plot_channel_images(infile=files["cube_file"], outfile_root=root,
                                  stage="postprocess", overwrite=False)
-    os.remove(os.path.join(root, "channel_0001.png"))
+    # Any PNGs count: channel 1 missing, but another PNG makes nchan
+    os.rename(os.path.join(root, "channel_0001.png"), os.path.join(root, "other.png"))
+    with pytest.raises(utilsQA.QACheckSkipped, match="output exists"):
+        qacr.plot_channel_images(infile=files["cube_file"], outfile_root=root,
+                                 stage="postprocess", overwrite=False)
+    # Fewer than nchan PNGs: the set is remade, the missing image too,
+    # with the same colour range in the table
+    os.remove(os.path.join(root, "other.png"))
+    before = Table.read(out)
     assert qacr.plot_channel_images(infile=files["cube_file"], outfile_root=root,
-                                    stage="postprocess", overwrite=False)
+                                    stage="postprocess", overwrite=False, max_samples=None)
     assert os.path.isfile(os.path.join(root, "channel_0001.png"))
+    after = Table.read(out)
+    assert after.meta["vmin"] == before.meta["vmin"] and after.meta["vmax"] == before.meta["vmax"]
+    assert list(after["png_file"]) == list(before["png_file"])
 
 
 def _metrics(table_file):
@@ -173,6 +184,64 @@ def test_imaging_quality_metrics(tmp_path):
                                      outfile_root=str(tmp_path / "bare"), stage="imaging")
     stats, metrics, _ = _metrics(out)
     assert list(stats) == ["imaging"] and metrics == {}
+
+
+def test_imaging_quality_metrics_other_shapes_and_empty_mask(tmp_path):
+    """A mask or pb of another shape than the cube: their statistics
+    only, without the metrics that need the cube's grid; a mask without
+    a positive pixel: the sums and masked_fraction, but no rms_in_mask
+    (as the original)."""
+    from phangsPipeline import utilsQACubeReport as qacr
+
+    files = _cube_set(tmp_path)
+    small = _write(tmp_path / "small.fits", np.ones((8, 5, 5), np.float32), _header(8, 5, 5))
+    out = qacr.write_quality_metrics(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "qm_shape"), stage="imaging",
+        mask_file=small, pb_file=small, max_samples=None)
+    stats, metrics, t = _metrics(out)
+    assert list(t["name"]) == ["mask", "pb", "imaging"]
+    assert metrics == {}
+
+    empty = _write(tmp_path / "empty_mask.fits", np.zeros((8, 20, 24), np.uint8),
+                   _header(8, 20, 24))
+    out = qacr.write_quality_metrics(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "qm_empty"), stage="imaging",
+        mask_file=empty, max_samples=None)
+    stats, metrics, t = _metrics(out)
+    data = fits.getdata(files["cube_file"])
+    assert list(metrics) == ["flux_inside_mask", "flux_outside_mask", "masked_fraction"]
+    assert metrics["flux_inside_mask"] == 0.0
+    assert metrics["masked_fraction"] == 0.0
+    assert metrics["flux_outside_mask"] == pytest.approx(float(np.nansum(data)), rel=1e-5)
+
+
+def test_quality_metrics_bad_associated_file(tmp_path, caplog):
+    """An associated file that can't be read as a cube drops only what
+    needs it (logged, noted in the sampling metadata); the cube's own
+    statistics and the other files' are still written (review of #69)."""
+    from phangsPipeline import utilsQACubeReport as qacr
+
+    files = _cube_set(tmp_path)
+    pb = _pb(tmp_path)
+    bad = tmp_path / "bad.fits"
+    bad.write_text("not a FITS file")
+    out = qacr.write_quality_metrics(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "qm_bad"), stage="imaging",
+        residual_file=str(bad), mask_file=files["mask_file"], pb_file=pb,
+        noise_file=str(bad), max_samples=None)
+    stats, metrics, t = _metrics(out)
+    assert list(t["name"]) == ["mask", "pb", "imaging"]
+    assert _same(stats["imaging"], qacr.compute_statistics(fits.getdata(files["cube_file"])))
+    assert "max_pb_correction" in metrics and "rms_in_mask" in metrics
+    assert "error" in t.meta["sampling"]["residual"] and "error" in t.meta["sampling"]["noise"]
+    assert "residual file not used" in caplog.text
+
+    out = qacr.write_quality_metrics(
+        infile=files["cube_file"], outfile_root=str(tmp_path / "qm_bad_pp"), stage="postprocess",
+        pb_file=str(bad), imaging_file=str(bad), max_samples=None)
+    stats, metrics, t = _metrics(out)
+    assert list(t["name"]) == ["postprocess"] and metrics == {}
+    assert "error" in t.meta["sampling"]["pb"] and "error" in t.meta["sampling"]["imaging"]
 
 
 def test_postprocess_quality_metrics(tmp_path):

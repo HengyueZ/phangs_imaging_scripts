@@ -180,15 +180,26 @@ CUBE_SHOW_CHECKS += ['Plot_diagnostic_info_' + t for t in [
     'masked_areal_fraction', 'max_pbcorr']]
 
 
-def _raise_input_error(error):
+def _raise_input_error(error, check_name=None):
     """
     The function run instead of a QA check whose inputs could not be
     chosen (check_kwargs holds the error, see
     QAHandler._check_kwargs_or_error): it raises, so the check is
     recorded as failed with the reason and the other checks still run.
+    Existing output is checked first, as the check itself would do:
+    with overwrite=False and the output there, the check is skipped
+    ("output exists"), not failed (review of #69). quality_metrics
+    writes only a table, so for it the table alone counts.
     """
 
     def check(**kwargs):
+        outfile_root = kwargs.get('outfile_root')
+        overwrite = kwargs.get('overwrite', True)
+        if check_name == 'quality_metrics':
+            utilsQACubeReport.check_existing_qa_table(outfile_root=outfile_root,
+                                                      overwrite=overwrite)
+        else:
+            utilsQA.check_existing_qa_output(outfile_root=outfile_root, overwrite=overwrite)
         raise RuntimeError("inputs could not be chosen: " + repr(error))
 
     return (check)
@@ -821,7 +832,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 function_kwargs['res_tag'] = res_tag
             if check_kwargs is not None and check in check_kwargs:
                 if isinstance(check_kwargs[check], Exception):
-                    function = _raise_input_error(check_kwargs[check])
+                    function = _raise_input_error(check_kwargs[check], check)
                 else:
                     function_kwargs.update(check_kwargs[check])
 

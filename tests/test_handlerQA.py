@@ -905,6 +905,41 @@ def test_input_error_fails_only_the_checks_that_need_the_inputs(key_handler, mon
     assert status["summary"]["status"] == "done"
 
 
+def test_input_error_keeps_existing_output(key_handler, monkeypatch):
+    """With overwrite=False, a check whose inputs can't be chosen but
+    whose output exists is skipped ("output exists"), as the check
+    itself would be, not failed (review of #69); a check without
+    output still fails with the reason."""
+
+    pytest.importorskip("matplotlib")
+
+    from phangsPipeline.handlerQA import CUBE_SHOW_CHECKS
+
+    imaging_dir = key_handler.get_imaging_dir_for_target(target=_TARGET)
+    os.makedirs(imaging_dir, exist_ok=True)
+    write_test_cube(os.path.join(imaging_dir, "testgal_C1_co21.fits"))
+
+    qa_handler = _qa_handler(key_handler)
+    first = {r["check"]: r["status"] for r in qa_handler.loop_qa(do_imaging=True)}
+
+    def broken(*args, **kwargs):
+        raise OSError("derived directory unreadable")
+    monkeypatch.setattr(key_handler, "get_derived_dir_for_target", broken)
+
+    results = qa_handler.loop_qa(do_imaging=True, overwrite=False)
+    status = {r["check"]: r for r in results}
+    checks = CUBE_SHOW_CHECKS + ["spectra", "quality_metrics"]
+    done_before = [c for c in checks if first[c] == "done"]
+    assert "spectra" in done_before and "quality_metrics" in done_before
+    for check in checks:
+        if check in done_before:
+            assert status[check]["status"] == "skipped", check
+            assert "output exists" in status[check]["reason"]
+        else:
+            assert status[check]["status"] == "failed", check
+            assert "derived directory unreadable" in status[check]["reason"]
+
+
 def test_cube_report_inputs_from_keys(key_handler):
     """spectra and quality_metrics get the files of the original's
     search from the keys (issues #60, #61): imaging, the residual, clean
