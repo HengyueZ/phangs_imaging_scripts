@@ -1,6 +1,7 @@
 import importlib.util
 import logging
 import os
+import sys
 
 import numpy as np
 import pytest
@@ -169,10 +170,11 @@ def test_loop_qa_missing_inputs(key_handler):
 
     results = _qa_handler(key_handler).loop_qa(do_all=True)
 
-    assert [r["stage"] for r in results] == ["imaging", "postprocess", "derived"]
+    assert [r["stage"] for r in results] == ["ms", "imaging", "postprocess", "derived"]
     for r in results:
         assert r["status"] == "skipped"
         assert r["reason"].startswith("missing input")
+    assert results[0]["ms_name"] == "testgal_test_proj_C1_1"
 
 
 def test_loop_qa_twice_resets_results(key_handler):
@@ -996,3 +998,143 @@ def test_cube_report_inputs_from_keys(key_handler):
         kw = qa._cube_report_check_kwargs(stage="postprocess", target=_TARGET,
                                           fname_dict=fname_dict, associated_files={})
         assert kw["spectra"] == {"mask_file": expected}
+
+
+def _write_test_ms(key_handler, tmp_path, monkeypatch):
+    """The ms_key's MS (missing.ms in ms_root) as a fake MS read without CASA; returns its path."""
+
+    from phangsPipeline import utilsQAMS
+    from . import qa_ms_fakes
+
+    path = qa_ms_fakes.write_fake_ms_dir(key_handler._ms_roots[0] + "missing.ms")
+    monkeypatch.setattr(utilsQAMS, "table_factory",
+                        qa_ms_fakes.casatools_factory(qa_ms_fakes.make_fake_ms(), path))
+    return path
+
+
+def test_loop_qa_ms(key_handler, tmp_path, monkeypatch):
+    """The ms stage runs the MS checks on each input MS of the ms_key (#53-#57)."""
+
+    pytest.importorskip("matplotlib")
+
+    _write_test_ms(key_handler, tmp_path, monkeypatch)
+
+    results = _qa_handler(key_handler).loop_qa(do_ms=True)
+
+    assert [(r["check"], r["status"]) for r in results] == [
+        ("ms_info", "done"), ("uv_coverage", "done"), ("field_coverage", "done"),
+        ("spw_coverage", "done"), ("baseline_distribution", "done")]
+    for r in results:
+        assert r["stage"] == "ms"
+        assert r["target"] == _TARGET
+        assert r["config"] == "C1"
+        assert r["ms_name"] == "testgal_test_proj_C1_1"
+
+    outdir = os.path.join(key_handler.get_qa_dir_for_target(target=_TARGET),
+                          "ms", "testgal_test_proj_C1_1")
+    assert results[0]["outfile"] == os.path.join(outdir, "ms_info.ecsv")
+    for check in ["uv_coverage", "field_coverage", "spw_coverage", "baseline_distribution"]:
+        assert os.path.isfile(os.path.join(outdir, check + ".png"))
+        assert os.path.isfile(os.path.join(outdir, check + ".ecsv"))
+    assert Table.read(os.path.join(outdir, "ms_info.ecsv")).meta["info"]["num_rows"] == 50
+
+    # overwrite=False keeps them all
+    results = _qa_handler(key_handler).loop_qa(do_ms=True, overwrite=False)
+    assert [r["status"] for r in results] == ["skipped"] * 5
+    assert all(r["reason"].startswith("output exists") for r in results)
+
+
+def test_loop_qa_ms_without_casa(key_handler, tmp_path, monkeypatch):
+    """Without CASA the MS checks are recorded as skipped, with the reason."""
+
+    from phangsPipeline import utilsQAMS
+
+    fakes_path = _write_test_ms(key_handler, tmp_path, monkeypatch)
+    assert os.path.isdir(fakes_path)
+    monkeypatch.setattr(utilsQAMS, "table_factory", None)
+    # Only casatools is needed, not the rest of CASA
+    monkeypatch.setitem(sys.modules, "casatools", None)
+
+    results = _qa_handler(key_handler).loop_qa(do_ms=True)
+
+    assert [(r["stage"], r["check"], r["status"]) for r in results] == [("ms", "all", "skipped")]
+    assert results[0]["reason"].startswith("casatools not available")
+
+
+def test_loop_qa_ms_casatools_import_error(key_handler, tmp_path, monkeypatch):
+    """A casatools that fails to import with another error skips the MS QA and the rest still runs (review of #70)."""
+
+    import builtins
+
+    from phangsPipeline import utilsQAMS
+
+    _write_test_ms(key_handler, tmp_path, monkeypatch)
+    monkeypatch.setattr(utilsQAMS, "table_factory", None)
+    monkeypatch.delitem(sys.modules, "casatools", raising=False)
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "casatools":
+            raise RuntimeError("measures data not found")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    results = _qa_handler(key_handler).loop_qa(do_ms=True, do_imaging=True)
+
+    assert results[0]["stage"] == "ms"
+    assert results[0]["status"] == "skipped"
+    assert results[0]["reason"].startswith("casatools not available")
+    assert any(r["stage"] == "imaging" for r in results)
+
+
+def test_loop_qa_ms_no_interf_configs(key_handler, tmp_path, monkeypatch):
+    """With no interferometric config selected the MS stage reads no MS (review of #70)."""
+
+    _write_test_ms(key_handler, tmp_path, monkeypatch)
+    qa_handler = _qa_handler(key_handler)
+    monkeypatch.setattr(qa_handler, "get_interf_configs", lambda: [])
+    called = []
+    monkeypatch.setattr(qa_handler, "task_qa_ms", lambda **kwargs: called.append(kwargs))
+
+    results = qa_handler.loop_qa(do_ms=True)
+
+    assert called == []
+    assert [r for r in results if r["stage"] == "ms"] == []
+
+
+def test_loop_qa_ms_dry_run_without_casa(key_handler, tmp_path, monkeypatch):
+    """A dry run without CASA records "dry run", not "casatools not available" (review of #70)."""
+
+    from phangsPipeline import utilsQAMS
+
+    _write_test_ms(key_handler, tmp_path, monkeypatch)
+    monkeypatch.setattr(utilsQAMS, "table_factory", None)
+    monkeypatch.setitem(sys.modules, "casatools", None)
+
+    results = _qa_handler(key_handler, dry_run=True).loop_qa(do_ms=True)
+
+    assert [r["status"] for r in results] == ["skipped"] * 5
+    assert all(r["reason"] == "dry run" for r in results)
+
+
+def test_loop_qa_do_ms_is_last():
+    """do_ms comes after do_derived, so older positional calls keep their meaning (review of #70)."""
+
+    import inspect
+
+    from phangsPipeline.handlerQA import QAHandler
+
+    params = list(inspect.signature(QAHandler.loop_qa).parameters)
+    assert params[1:6] == ["do_all", "do_imaging", "do_postprocess", "do_derived", "do_ms"]
+
+
+def test_loop_qa_ms_dry_run(key_handler, tmp_path, monkeypatch):
+    """A dry run records each MS check as skipped and reads nothing."""
+
+    _write_test_ms(key_handler, tmp_path, monkeypatch)
+
+    results = _qa_handler(key_handler, dry_run=True).loop_qa(do_ms=True)
+
+    assert [r["status"] for r in results] == ["skipped"] * 5
+    assert all(r["reason"] == "dry run" for r in results)

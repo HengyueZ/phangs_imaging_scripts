@@ -1,9 +1,10 @@
 """QAHandler
 
 This module runs the quality assessment (QA) of the pipeline
-products. It makes diagnostic plots from the imaging, postprocessed,
-and derived products of each target, product and configuration, and
-writes them to a subdirectory of qa_root (set in the master key).
+products. It makes diagnostic plots from the input measurement sets,
+and from the imaging, postprocessed, and derived products of each
+target, product and configuration, and writes them to a subdirectory
+of qa_root (set in the master key).
 
 The QA handler only reads existing products and does not change
 them. It is run after the other pipeline stages, e.g. by setting
@@ -35,6 +36,13 @@ e.g. ngc1097_12m+7m+tp_co21_1as_broad_mom0/image.png, where {map} is
 the moment's file extension without the leading underscore (from the
 moment key) or 'noise'.
 
+The input measurement sets (MS) listed in the ms_key are checked one
+by one (stage 'ms', issue #53), each in its own directory named after
+its entry in the ms_key:
+    {qa_root}/{dir}/ms/{target}_{project}_{array_tag}_{obsnum}/{plot}.png
+The MS checks read the MS with casatools; without CASA they are
+recorded as skipped.
+
 Existing QA plots are remade by default (overwrite = True), because
 the QA is usually re-run after the products have changed. With
 overwrite = False, plots whose PNG and ECSV both exist are kept and
@@ -42,7 +50,8 @@ recorded as skipped ("output exists"); this is faster, but the kept
 plots may describe older versions of the products. Use
 overwrite = True to replace older plots.
 
-This module is pure Python and does not require CASA.
+This module is pure Python and does not require CASA, except for the
+MS checks (casatools, imported only when an MS is read).
 
 Example:
     $ ipython
@@ -71,6 +80,7 @@ from . import utilsQACubeReport
 from . import utilsQACubeShow
 from . import utilsQACubeShowPlots
 from . import utilsQAMapPlots
+from . import utilsQAMS
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +100,16 @@ logger = logging.getLogger(__name__)
 # deviation, see issue #6).
 
 QA_CHECKS = {
+    # Run on each input measurement set in the ms_key, see
+    # QAHandler.task_qa_ms. The MS is read once and shared by the
+    # checks (utilsQAMS.MSData).
+    'ms': [
+        ('ms_info', utilsQAMS.write_ms_info),  # issue #53
+        ('uv_coverage', utilsQAMS.plot_uv_coverage),  # issue #54
+        ('field_coverage', utilsQAMS.plot_field_coverage),  # issue #55
+        ('spw_coverage', utilsQAMS.plot_spw_coverage),  # issue #56
+        ('baseline_distribution', utilsQAMS.plot_baseline_distribution),  # issue #57
+    ],
     'imaging': [
         ('cube_statistics', utilsQACubePlots.plot_cube_statistics),  # issue #5
         ('beam_info', utilsQACubePlots.plot_beam_info),  # issue #6
@@ -250,6 +270,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             do_imaging: bool = False,
             do_postprocess: bool = False,
             do_derived: bool = False,
+            do_ms: bool = False,
             imaging_method: str = 'tclean',
             extra_ext: str = '',
             make_directories: bool = True,
@@ -259,7 +280,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         Loops over the full set of targets, spectral products and
         configurations to make the QA plots. Toggle the pipeline stages
         to check using the do_XXX booleans. Stages are run in the
-        order imaging, postprocess, derived.
+        order ms, imaging, postprocess, derived.
 
         Args:
             do_all (bool, optional): If True, will run the QA for all
@@ -270,6 +291,14 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 on the postprocessed products. Defaults to False.
             do_derived (bool, optional): If True, will run the QA on the
                 derived products. Defaults to False.
+            do_ms (bool, optional): If True, will run the QA on the
+                input measurement sets of the selected targets and
+                interferometric configurations (the ms_key entries,
+                see task_qa_ms). Needs casatools; without CASA the MS
+                checks are recorded as skipped. Nothing is checked if
+                no interferometric configuration is selected. Last in
+                the signature so that positional calls written before
+                the MS stage keep their meaning. Defaults to False.
             imaging_method (str, optional): Imaging method used to make
                 the cubes, either 'tclean' or 'sdintimaging'. This sets
                 the imaging file names and should match the value used
@@ -292,6 +321,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         """
 
         if do_all:
+            do_ms = True
             do_imaging = True
             do_postprocess = True
             do_derived = True
@@ -324,6 +354,34 @@ class QAHandler(handlerTemplate.HandlerTemplate):
 
         if make_directories and not self._dry_run:
             self._kh.make_missing_directories(qa=True)
+
+        # QA of the input measurement sets, one per entry of the
+        # ms_key (target, project, array tag, obsnum), as the original
+        # package reads them. The MS of the parts of a linear mosaic
+        # are included, as in the staging; each MS is checked once.
+
+        if do_ms:
+
+            # An empty list means that every interferometric config
+            # was excluded (or the key has none). It must not reach
+            # loop_over_input_ms, where config=None means no filter,
+            # which would read every MS of the ms_key, single-dish
+            # ones included (review of #70).
+            interf_configs = self.get_interf_configs()
+            if interf_configs is None or len(interf_configs) == 0:
+                logger.info("No interferometric configs selected; skipping the MS QA")
+            else:
+                done_ms = []
+                for this_target in self.get_targets():
+                    for this_ms in self._kh.loop_over_input_ms(
+                            target=this_target, config=interf_configs, check_linmos=True):
+                        if this_ms in done_ms:
+                            continue
+                        done_ms.append(this_ms)
+                        ms_target, ms_project, ms_array_tag, ms_obsnum = this_ms
+                        self.task_qa_ms(
+                            target=ms_target, project=ms_project, array_tag=ms_array_tag,
+                            obsnum=ms_obsnum, overwrite=overwrite)
 
         # QA of the imaging products. These only exist for the
         # interferometric configurations.
@@ -619,13 +677,16 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             outfile=None,
             derived_map=None,
             extra_ext='',
+            ms_name=None,
     ):
         """
         Append the outcome of one QA check to the results list.
         Status is 'done', 'skipped' or 'failed'. derived_map names
         the derived map (e.g. 'broad_mom0'), None for the checks of
         a whole cube. extra_ext is the filename suffix of the derived
-        products ('' if none, issue #16).
+        products ('' if none, issue #16). ms_name names the input
+        measurement set of the 'ms' stage
+        ({target}_{project}_{array_tag}_{obsnum}), None otherwise.
         """
 
         result = {
@@ -636,6 +697,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             'res_tag': res_tag,
             'derived_map': derived_map,
             'extra_ext': extra_ext,
+            'ms_name': ms_name,
             'check': check,
             'status': status,
             'reason': reason,
@@ -646,13 +708,17 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         # Name the stage, target, config, product and resolution, so
         # that the messages for different cubes can be told apart
 
-        where = str(stage) + ' ' + str(target) + ' ' + str(config) + ' ' + str(product)
+        where = str(stage) + ' ' + str(target) + ' ' + str(config)
+        if product is not None:
+            where += ' ' + str(product)
         if res_tag is not None:
             where += ' ' + str(res_tag)
         if extra_ext:
             where += ' ' + str(extra_ext)
         if derived_map is not None:
             where += ' ' + str(derived_map)
+        if ms_name is not None:
+            where += ' ' + str(ms_name)
 
         if status == 'done':
             if outfile is None:
@@ -669,7 +735,8 @@ class QAHandler(handlerTemplate.HandlerTemplate):
         Return the list of QA results of the last loop_qa call (or
         of the task_qa_* calls since then), one dict per check with
         stage, target, config, product, res_tag, derived_map (the
-        derived map, or None), check, status
+        derived map, or None), ms_name (the input measurement set of
+        the 'ms' stage, or None), check, status
         ('done', 'skipped' or 'failed'), reason and outfile.
         """
         return (self._qa_results)
@@ -704,6 +771,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             function_kwargs=None,
             derived_map=None,
             extra_ext='',
+            ms_name=None,
     ):
         """
         Run one QA check, catching any exception so that one failing
@@ -720,7 +788,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, status='skipped', reason='dry run',
-                derived_map=derived_map, extra_ext=extra_ext)
+                derived_map=derived_map, extra_ext=extra_ext, ms_name=ms_name)
             return (None)
 
         try:
@@ -733,27 +801,27 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, status='skipped', reason=str(e),
-                derived_map=derived_map, extra_ext=extra_ext)
+                derived_map=derived_map, extra_ext=extra_ext, ms_name=ms_name)
             return (None)
         except Exception as e:
             logger.exception("QA check " + str(check) + " failed.")
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, status='failed', reason=repr(e),
-                derived_map=derived_map, extra_ext=extra_ext)
+                derived_map=derived_map, extra_ext=extra_ext, ms_name=ms_name)
             return (None)
 
         if outfile is None:
             self._record_qa_result(
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, status='failed', reason='no output made, see log',
-                derived_map=derived_map, extra_ext=extra_ext)
+                derived_map=derived_map, extra_ext=extra_ext, ms_name=ms_name)
             return (None)
 
         self._record_qa_result(
             stage=stage, target=target, config=config, product=product,
             res_tag=res_tag, check=check, status='done', outfile=outfile,
-            derived_map=derived_map, extra_ext=extra_ext)
+            derived_map=derived_map, extra_ext=extra_ext, ms_name=ms_name)
 
         return (outfile)
 
@@ -815,6 +883,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             derived_map=None,
             check_kwargs=None,
             extra_ext='',
+            ms_name=None,
     ):
         """
         Run all QA checks of a pipeline stage (QA_CHECKS[stage]) on
@@ -850,7 +919,7 @@ class QAHandler(handlerTemplate.HandlerTemplate):
                 stage=stage, target=target, config=config, product=product,
                 res_tag=res_tag, check=check, function=function,
                 function_kwargs=function_kwargs, derived_map=derived_map,
-                extra_ext=extra_ext)
+                extra_ext=extra_ext, ms_name=ms_name)
 
         return (None)
 
@@ -1059,6 +1128,88 @@ class QAHandler(handlerTemplate.HandlerTemplate):
             'quality_metrics': {'pb_file': _existing(associated_files.get('pb')),
                                 'imaging_file': _existing(imaging_cube)},
         })
+
+    def task_qa_ms(
+            self,
+            target=None,
+            project=None,
+            array_tag=None,
+            obsnum=None,
+            overwrite=True,
+    ):
+        """
+        Run the QA on one input measurement set, the ms_key entry of
+        a target, project, array tag and obsnum (as the original
+        package's looper, which reads the input MS listed in the
+        ms_key, not the staged ones). The MS is found with
+        KeyHandler.get_file_for_input_ms (in the ms_root directories)
+        and the output goes to
+        {qa_root}/{dir}/ms/{target}_{project}_{array_tag}_{obsnum}/.
+
+        The checks read the MS with casatools (team decision
+        2026-12-15); without CASA they are recorded as skipped. The
+        MS is read once, on the first check, and shared by the others
+        (utilsQAMS.MSData).
+        """
+
+        stage = 'ms'
+        ms_name = str(target) + '_' + str(project) + '_' + str(array_tag) + '_' + str(obsnum)
+
+        def _skip(reason):
+            self._record_qa_result(
+                stage=stage, target=target, config=array_tag, check='all',
+                status='skipped', reason=reason, ms_name=ms_name)
+            return (None)
+
+        # Report
+
+        logger.info("")
+        logger.info("&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&")
+        logger.info("Running ms QA for:")
+        logger.info(str(target) + " , " + str(project) + " , " + str(array_tag) +
+                    " , " + str(obsnum))
+        logger.info("&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&%&")
+        logger.info("")
+
+        # Input MS (None if it is in none of the ms_root directories)
+
+        infile = self._kh.get_file_for_input_ms(
+            target=target, project=project, array_tag=array_tag, obsnum=obsnum)
+        if infile is None or not os.path.isdir(infile):
+            return (_skip('missing input MS for ' + ms_name + ' (ms_key entry not found '
+                          'in the ms_root directories)'))
+
+        logger.info("Input file: " + infile)
+
+        # A dry run reads nothing, so it neither needs nor imports
+        # casatools: each check is recorded as "dry run" below.
+        if not self._dry_run and not utilsQAMS._check_casatools():
+            return (_skip('casatools not available (the MS checks need CASA)'))
+
+        # Output directory
+
+        qa_dir = self._kh.get_qa_dir_for_target(target=target, changeto=False)
+        if qa_dir is None:
+            return (_skip('no qa directory for target'))
+        outdir = os.path.abspath(qa_dir) + '/' + stage + '/' + ms_name + '/'
+
+        logger.info("Output directory: " + outdir)
+
+        if not self._dry_run:
+            if not os.path.isdir(outdir):
+                os.makedirs(outdir)
+
+        # Run the QA checks of this stage (QA_CHECKS), sharing the MS
+
+        ms_data = utilsQAMS.MSData(infile)
+        check_kwargs = {check: {'ms_data': ms_data} for check, _ in QA_CHECKS[stage]}
+
+        self._run_qa_checks(
+            stage=stage, target=target, config=array_tag,
+            infile=infile, outdir=outdir, overwrite=overwrite,
+            check_kwargs=check_kwargs, ms_name=ms_name)
+
+        return (None)
 
     def task_qa_imaging(
             self,
